@@ -7,6 +7,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -40,6 +41,13 @@ func WithOnConnect(fn func(*Client)) Option {
 	return func(c *Client) { c.onConnect = fn }
 }
 
+// WithDialect chooses the dialect this client originates messages in: V1
+// (the default, until the bubble has migrated) or V2. Replies always use
+// the dialect of the request they answer, whatever this says.
+func WithDialect(v int) Option {
+	return func(c *Client) { c.dialect = v }
+}
+
 // WithInbox enables a buffered channel of incoming Message values (e.g. Bubble Tea).
 // When the buffer is full, additional messages are dropped and logged.
 func WithInbox(size int) Option {
@@ -67,6 +75,17 @@ type Client struct {
 
 	inbox chan Message
 
+	dialect int
+	actor   string // the person signed in at this panel, if any
+	actorMu sync.RWMutex
+
+	hooks   []func(*Client) // run after every connect, after onConnect
+	hooksMu sync.Mutex
+
+	pending   map[string]*waiter // outstanding Requests, by id
+	pendingMu sync.Mutex
+	idSeq     atomic.Uint64
+
 	done chan struct{}
 	wg   sync.WaitGroup
 }
@@ -81,7 +100,10 @@ func New(nodeID, url string, opts ...Option) *Client {
 		log:               log.Default(),
 		handlers:          make(map[string]HandlerFunc),
 		done:              make(chan struct{}),
+		dialect:           V1,
+		pending:           make(map[string]*waiter),
 	}
+	c.idSeq.Store(seedID())
 	for _, o := range opts {
 		o(c)
 	}
@@ -134,9 +156,31 @@ func (c *Client) Close() error {
 	return err
 }
 
-// Send writes TO:VERB:NOUN:args:FROM with FROM = this client's node ID.
+// Send originates a message in this client's dialect.
+//
+// In V1 it joins fields exactly as monolink v0.1 did, colons and all. That
+// is deliberate: v1 code in the bubble relies on it — monoview sends an
+// alarm's date and time as one "date:time" argument that v1 splits into
+// two. In V2 every argument is escaped and stays one field.
 func (c *Client) Send(to, verb, noun string, args ...string) error {
-	wire := Encode(to, verb, noun, c.nodeID, args...)
+	if c.dialect != V2 {
+		return c.writeRaw(Encode(to, verb, noun, c.nodeID, args...))
+	}
+	return c.SendMessage(Message{Version: V2, ID: c.NewID(), From: c.Address(),
+		To: to, Verb: verb, Noun: noun, Args: args})
+}
+
+// SendMessage marshals m in its own dialect and writes it. From defaults to
+// this node. A message that cannot be marshalled is refused, not sent
+// damaged.
+func (c *Client) SendMessage(m Message) error {
+	if m.From == "" {
+		m.From = c.nodeID
+	}
+	wire, err := m.Marshal()
+	if err != nil {
+		return err
+	}
 	return c.writeRaw(wire)
 }
 
@@ -171,7 +215,30 @@ func (c *Client) dial(ctx context.Context) error {
 	if c.onConnect != nil {
 		c.onConnect(c)
 	}
+	c.hooksMu.Lock()
+	hooks := make([]func(*Client), len(c.hooks))
+	copy(hooks, c.hooks)
+	c.hooksMu.Unlock()
+	for _, h := range hooks {
+		h(c)
+	}
 	return nil
+}
+
+// OnConnect adds a function run after every successful connect, including
+// reconnects. Unlike WithOnConnect it can be added after New — which is how
+// a Node announces itself.
+func (c *Client) OnConnect(fn func(*Client)) {
+	c.hooksMu.Lock()
+	c.hooks = append(c.hooks, fn)
+	c.hooksMu.Unlock()
+}
+
+// catchAll is the handler registered for "*", if any.
+func (c *Client) catchAll() HandlerFunc {
+	c.handlerMu.RLock()
+	defer c.handlerMu.RUnlock()
+	return c.handlers["*"]
 }
 
 func (c *Client) readLoop() {
@@ -252,6 +319,10 @@ func (c *Client) tryReconnect() bool {
 }
 
 func (c *Client) dispatch(msg Message) {
+	// A reply someone is waiting for goes to them, and only to them.
+	if c.deliverReply(msg) {
+		return
+	}
 	if c.inbox != nil {
 		select {
 		case c.inbox <- msg:

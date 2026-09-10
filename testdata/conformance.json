@@ -1,0 +1,486 @@
+{
+  "about": "monolink conformance table. Every implementation of the wire -- Go, C, TypeScript -- must pass every case. Add a case before changing a codec, never after.",
+  "format": 1,
+  "escape": [
+    {
+      "text": "plain",
+      "wire": "plain"
+    },
+    {
+      "text": "",
+      "wire": ""
+    },
+    {
+      "text": "14:30",
+      "wire": "14%3A30"
+    },
+    {
+      "text": "100%",
+      "wire": "100%25"
+    },
+    {
+      "text": "%3A",
+      "wire": "%253A"
+    },
+    {
+      "text": "a:b:c",
+      "wire": "a%3Ab%3Ac"
+    },
+    {
+      "text": "Пересдача ГОС",
+      "wire": "Пересдача ГОС"
+    },
+    {
+      "text": "pipes|stay|at|field",
+      "wire": "pipes|stay|at|field"
+    },
+    {
+      "text": "http://x.y/z?a=1",
+      "wire": "http%3A//x.y/z?a=1"
+    }
+  ],
+  "unescape_errors": [
+    {
+      "wire": "%zz",
+      "why": "not a known escape"
+    },
+    {
+      "wire": "50%",
+      "why": "truncated escape"
+    },
+    {
+      "wire": "%2",
+      "why": "truncated escape"
+    },
+    {
+      "wire": "%41",
+      "why": "not a known escape"
+    }
+  ],
+  "unescape_lenient": [
+    {
+      "wire": "14%3a30",
+      "text": "14:30",
+      "why": "lowercase hex is accepted on read, never written"
+    }
+  ],
+  "record_layers": "A record argument has two layers. The record layer escapes '%' as %25 and '|' as %7C inside each part and joins parts with '|' -- that is 'joined', what the record helper returns and what a decoded argument holds. The field layer then escapes '%' and ':' like any argument -- that is 'wire'.",
+  "record": [
+    {
+      "parts": [
+        "CLASS",
+        "09:00",
+        "10:30",
+        "Промышленное программирование",
+        "ONLINE"
+      ],
+      "joined": "CLASS|09:00|10:30|Промышленное программирование|ONLINE",
+      "wire": "CLASS|09%3A00|10%3A30|Промышленное программирование|ONLINE"
+    },
+    {
+      "parts": [
+        "a|b",
+        "c"
+      ],
+      "joined": "a%7Cb|c",
+      "wire": "a%257Cb|c"
+    },
+    {
+      "parts": [
+        "50%",
+        ""
+      ],
+      "joined": "50%25|",
+      "wire": "50%2525|"
+    },
+    {
+      "parts": [
+        "solo"
+      ],
+      "joined": "solo",
+      "wire": "solo"
+    }
+  ],
+  "record_errors": [
+    {
+      "joined": "a%3Ab",
+      "why": "%3A is a field escape, not a record escape"
+    },
+    {
+      "joined": "a%",
+      "why": "truncated escape"
+    }
+  ],
+  "address": [
+    {
+      "addr": "VERTEX",
+      "ok": true,
+      "bubble": "",
+      "node": "VERTEX",
+      "actor": ""
+    },
+    {
+      "addr": "MONOVIEW.mzh",
+      "ok": true,
+      "bubble": "",
+      "node": "MONOVIEW",
+      "actor": "mzh"
+    },
+    {
+      "addr": "dom/VERTEX",
+      "ok": true,
+      "bubble": "dom",
+      "node": "VERTEX",
+      "actor": ""
+    },
+    {
+      "addr": "dom/MONOWEB.dasha",
+      "ok": true,
+      "bubble": "dom",
+      "node": "MONOWEB",
+      "actor": "dasha"
+    },
+    {
+      "addr": "ALL",
+      "ok": true,
+      "bubble": "",
+      "node": "ALL",
+      "actor": ""
+    },
+    {
+      "addr": "",
+      "ok": false,
+      "why": "empty"
+    },
+    {
+      "addr": "vertex",
+      "ok": false,
+      "why": "node names are upper case"
+    },
+    {
+      "addr": "MONOVIEW.",
+      "ok": false,
+      "why": "empty actor"
+    },
+    {
+      "addr": "/VERTEX",
+      "ok": false,
+      "why": "empty bubble"
+    },
+    {
+      "addr": "a/b/VERTEX",
+      "ok": false,
+      "why": "one bubble level only"
+    },
+    {
+      "addr": "MONOVIEW.MZH",
+      "ok": false,
+      "why": "actors are lower case"
+    },
+    {
+      "addr": "VERTEXVERTEXVERTEXVERTEXVERTEXVE",
+      "ok": false,
+      "why": "node name over 31"
+    }
+  ],
+  "parse": [
+    {
+      "name": "v2 minimal",
+      "wire": "2:7f:LUCH:VERTEX:ON:LAMP",
+      "ok": true,
+      "version": 2,
+      "id": "7f",
+      "from": "LUCH",
+      "to": "VERTEX",
+      "verb": "ON",
+      "noun": "LAMP",
+      "args": []
+    },
+    {
+      "name": "v2 due time carries a colon, still one field",
+      "wire": "2:a3:ACHTUNG:MONOVIEW:OK:JOB:DAILY:morning:3h12m:2026-09-10T07%3A00",
+      "ok": true,
+      "version": 2,
+      "id": "a3",
+      "from": "ACHTUNG",
+      "to": "MONOVIEW",
+      "verb": "OK",
+      "noun": "JOB",
+      "args": [
+        "DAILY",
+        "morning",
+        "3h12m",
+        "2026-09-10T07:00"
+      ]
+    },
+    {
+      "name": "v2 actor-qualified sender",
+      "wire": "2:v1:MONOVIEW.mzh:VOX:NEW:UTTER:sha256.9f2c",
+      "ok": true,
+      "version": 2,
+      "id": "v1",
+      "from": "MONOVIEW.mzh",
+      "to": "VOX",
+      "verb": "NEW",
+      "noun": "UTTER",
+      "args": [
+        "sha256.9f2c"
+      ]
+    },
+    {
+      "name": "v2 free text with colons and a percent",
+      "wire": "2:m1:MONOWEB.dasha:POCHTA:DO:SEND.MSG:mzh:at 14%3A30%2C 100%25 sure",
+      "ok": false,
+      "why": "%2C is not a known escape"
+    },
+    {
+      "name": "v2 free text with colons and a percent, correctly escaped",
+      "wire": "2:m1:MONOWEB.dasha:POCHTA:DO:SEND.MSG:mzh:at 14%3A30, 100%25 sure",
+      "ok": true,
+      "version": 2,
+      "id": "m1",
+      "from": "MONOWEB.dasha",
+      "to": "POCHTA",
+      "verb": "DO",
+      "noun": "SEND.MSG",
+      "args": [
+        "mzh",
+        "at 14:30, 100% sure"
+      ]
+    },
+    {
+      "name": "v2 empty argument is an argument",
+      "wire": "2:e1:GOVERNOR:UKAZ:OK:AGENDA:2026-09-13:Sun:",
+      "ok": true,
+      "version": 2,
+      "id": "e1",
+      "from": "GOVERNOR",
+      "to": "UKAZ",
+      "verb": "OK",
+      "noun": "AGENDA",
+      "args": [
+        "2026-09-13",
+        "Sun",
+        ""
+      ]
+    },
+    {
+      "name": "v2 error reply",
+      "wire": "2:b1:UKAZ:MONOVIEW.mzh:ERR:BUSY:printer is feeding",
+      "ok": true,
+      "version": 2,
+      "id": "b1",
+      "from": "UKAZ",
+      "to": "MONOVIEW.mzh",
+      "verb": "ERR",
+      "noun": "BUSY",
+      "args": [
+        "printer is feeding"
+      ]
+    },
+    {
+      "name": "v2 announcement",
+      "wire": "2:c4:VERTEX:ALL:PUB:LAMP.STATE:OFF",
+      "ok": true,
+      "version": 2,
+      "id": "c4",
+      "from": "VERTEX",
+      "to": "ALL",
+      "verb": "PUB",
+      "noun": "LAMP.STATE",
+      "args": [
+        "OFF"
+      ]
+    },
+    {
+      "name": "v2 header is six fields",
+      "wire": "2:7f:LUCH:VERTEX:ON",
+      "ok": false,
+      "why": "missing noun"
+    },
+    {
+      "name": "unknown version",
+      "wire": "3:7f:LUCH:VERTEX:ON:LAMP",
+      "ok": false,
+      "why": "version 3"
+    },
+    {
+      "name": "id upper case",
+      "wire": "2:7F:LUCH:VERTEX:ON:LAMP",
+      "ok": false,
+      "why": "id is [0-9a-z]"
+    },
+    {
+      "name": "id too long",
+      "wire": "2:123456789:LUCH:VERTEX:ON:LAMP",
+      "ok": false,
+      "why": "id over 8"
+    },
+    {
+      "name": "empty id",
+      "wire": "2::LUCH:VERTEX:ON:LAMP",
+      "ok": false,
+      "why": "id is 1..8"
+    },
+    {
+      "name": "bad sender",
+      "wire": "2:7f:luch:VERTEX:ON:LAMP",
+      "ok": false,
+      "why": "node names are upper case"
+    },
+    {
+      "name": "verb lower case",
+      "wire": "2:7f:LUCH:VERTEX:on:LAMP",
+      "ok": false,
+      "why": "verbs are upper case"
+    },
+    {
+      "name": "bad escape",
+      "wire": "2:7f:LUCH:VERTEX:ON:LAMP:x%zz",
+      "ok": false,
+      "why": "not a known escape"
+    },
+    {
+      "name": "seventeen arguments",
+      "wire": "2:7f:LUCH:VERTEX:SET:X:1:2:3:4:5:6:7:8:9:10:11:12:13:14:15:16:17",
+      "ok": false,
+      "why": "at most 16 arguments"
+    },
+    {
+      "name": "v1 command",
+      "wire": "VERTEX:ON:LAMP:LUCH",
+      "ok": true,
+      "version": 1,
+      "id": "",
+      "from": "LUCH",
+      "to": "VERTEX",
+      "verb": "ON",
+      "noun": "LAMP",
+      "args": []
+    },
+    {
+      "name": "v1 reply with args",
+      "wire": "MONOVIEW:OK:JOB:DAILY:morning:3h12m2s:2026.09.10.07.00:ACHTUNG",
+      "ok": true,
+      "version": 1,
+      "id": "",
+      "from": "ACHTUNG",
+      "to": "MONOVIEW",
+      "verb": "OK",
+      "noun": "JOB",
+      "args": [
+        "DAILY",
+        "morning",
+        "3h12m2s",
+        "2026.09.10.07.00"
+      ]
+    },
+    {
+      "name": "v1 has no escaping: percent is literal",
+      "wire": "UKAZ:PRINT:TEXT:100%3A:MONOVIEW",
+      "ok": true,
+      "version": 1,
+      "id": "",
+      "from": "MONOVIEW",
+      "to": "UKAZ",
+      "verb": "PRINT",
+      "noun": "TEXT",
+      "args": [
+        "100%3A"
+      ]
+    },
+    {
+      "name": "v1 broadcast",
+      "wire": "ALL:FIRE:DAILY:morning:ACHTUNG",
+      "ok": true,
+      "version": 1,
+      "id": "",
+      "from": "ACHTUNG",
+      "to": "ALL",
+      "verb": "FIRE",
+      "noun": "DAILY",
+      "args": [
+        "morning"
+      ]
+    },
+    {
+      "name": "v1 needs four fields",
+      "wire": "VERTEX:ON:LUCH",
+      "ok": false,
+      "why": "fewer than four fields"
+    },
+    {
+      "name": "empty frame",
+      "wire": "",
+      "ok": false,
+      "why": "empty"
+    }
+  ],
+  "encode": [
+    {
+      "name": "v2 minimal",
+      "version": 2,
+      "id": "7f",
+      "from": "LUCH",
+      "to": "VERTEX",
+      "verb": "ON",
+      "noun": "LAMP",
+      "args": [],
+      "wire": "2:7f:LUCH:VERTEX:ON:LAMP"
+    },
+    {
+      "name": "v2 escapes every argument",
+      "version": 2,
+      "id": "a3",
+      "from": "ACHTUNG",
+      "to": "MONOVIEW",
+      "verb": "OK",
+      "noun": "JOB",
+      "args": [
+        "DAILY",
+        "morning",
+        "3h12m",
+        "2026-09-10T07:00"
+      ],
+      "wire": "2:a3:ACHTUNG:MONOVIEW:OK:JOB:DAILY:morning:3h12m:2026-09-10T07%3A00"
+    },
+    {
+      "name": "v2 record argument round-trips",
+      "version": 2,
+      "id": "g1",
+      "from": "GOVERNOR",
+      "to": "UKAZ",
+      "verb": "OK",
+      "noun": "AGENDA",
+      "args": [
+        "CLASS|09:00|10:30|Lecture|Room 1"
+      ],
+      "wire": "2:g1:GOVERNOR:UKAZ:OK:AGENDA:CLASS|09%3A00|10%3A30|Lecture|Room 1"
+    },
+    {
+      "name": "v1 still encodes",
+      "version": 1,
+      "id": "",
+      "from": "LUCH",
+      "to": "VERTEX",
+      "verb": "ON",
+      "noun": "LAMP",
+      "args": [],
+      "wire": "VERTEX:ON:LAMP:LUCH"
+    },
+    {
+      "name": "v1 cannot carry a colon",
+      "version": 1,
+      "id": "",
+      "from": "LUCH",
+      "to": "GOVERNOR",
+      "verb": "NEW",
+      "noun": "EVENT",
+      "args": [
+        "at 14:30"
+      ],
+      "ok": false,
+      "why": "v1 has no escaping; refuse rather than corrupt"
+    }
+  ]
+}
