@@ -117,6 +117,22 @@ func TestReplyUsesRequestDialect(t *testing.T) {
 	}
 }
 
+// v1 has no escaping, so a colon inside a v1 reply's argument goes out
+// joined, as monolink v0.1 sent it. Refusing it dropped the reply, and the
+// asker never learnt its request had failed.
+func TestV1ReplyKeepsLegacyJoin(t *testing.T) {
+	bus := newTestBus(t)
+	achtung := bus.join(t, "ACHTUNG")
+	achtung.Handle("*", func(r *Request) { r.Reply(VerbErr, "ADD", "write jobs.json: disk full") })
+	asker := bus.join(t, "MONOVIEW")
+	bus.waitClients(t, 2)
+
+	if err := asker.Send("ACHTUNG", "NEW", "TIMER", "t1", "5m"); err != nil {
+		t.Fatal(err)
+	}
+	waitFrame(t, bus, func(f string) bool { return f == "MONOVIEW:ERR:ADD:write jobs.json: disk full:ACHTUNG" })
+}
+
 func TestActorQualifiesAddress(t *testing.T) {
 	bus := newTestBus(t)
 	seen := make(chan string, 1)
