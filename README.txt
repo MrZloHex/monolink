@@ -26,6 +26,11 @@
 
   The bus carries meaning, never weight.
 
+  And one for people: `monolink/marshal`, the half of MARSHAL every panel
+  shares — how a secret becomes a verifier, the challenge proof, grant
+  matching, and SignIn, Enrol, Resume and the rest. A secret never leaves
+  the panel it was typed at. SPEC.txt §24.
+
   ───────────────────────────────────────────────────────────────
   ▓ THE WIRE
   Two dialects run on one bus while the bubble migrates. One character tells

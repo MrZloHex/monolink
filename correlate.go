@@ -92,8 +92,14 @@ func (c *Client) Actor() string {
 // Request sends a message and waits for its answer. An ERR answer is
 // returned as both the reply and a *ReplyError.
 func (c *Client) Request(ctx context.Context, to, verb, noun string, args ...string) (Message, error) {
+	return c.RequestDialect(ctx, c.dialect, to, verb, noun, args...)
+}
+
+// RequestDialect is Request in a chosen dialect, for a peer that reads only
+// one: MARSHAL takes v2 whatever the panel asking otherwise speaks.
+func (c *Client) RequestDialect(ctx context.Context, dialect int, to, verb, noun string, args ...string) (Message, error) {
 	id := c.NewID()
-	w := &waiter{ch: make(chan Message, 1), node: nodeOf(to), version: c.dialect, seq: c.idSeq.Load()}
+	w := &waiter{ch: make(chan Message, 1), node: nodeOf(to), version: dialect, seq: c.idSeq.Load()}
 
 	c.pendingMu.Lock()
 	c.pending[id] = w
@@ -105,7 +111,7 @@ func (c *Client) Request(ctx context.Context, to, verb, noun string, args ...str
 	}()
 
 	var err error
-	if c.dialect == V2 {
+	if dialect == V2 {
 		err = c.SendMessage(Message{Version: V2, ID: id, From: c.Address(),
 			To: to, Verb: verb, Noun: noun, Args: args})
 	} else {

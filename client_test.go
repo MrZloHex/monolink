@@ -133,6 +133,26 @@ func TestV1ReplyKeepsLegacyJoin(t *testing.T) {
 	waitFrame(t, bus, func(f string) bool { return f == "MONOVIEW:ERR:ADD:write jobs.json: disk full:ACHTUNG" })
 }
 
+// A client that speaks v1 can still ask a peer that reads only v2: both the
+// request and the wait for its answer follow the dialect asked for.
+func TestRequestDialectOverridesTheClients(t *testing.T) {
+	bus := newTestBus(t)
+	m := bus.join(t, "MARSHAL", WithDialect(V2))
+	m.Handle("*", func(r *Request) {
+		if r.Msg.Version == V2 { // reads only v2
+			r.Reply(VerbOK, r.Msg.Noun)
+		}
+	})
+	panel := bus.join(t, "MONOVIEW") // speaks v1
+	bus.waitClients(t, 2)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if r, err := panel.RequestDialect(ctx, V2, "MARSHAL", VerbGet, "USERS"); err != nil || r.Version != V2 {
+		t.Fatalf("answer %+v, %v", r, err)
+	}
+}
+
 func TestActorQualifiesAddress(t *testing.T) {
 	bus := newTestBus(t)
 	seen := make(chan string, 1)
