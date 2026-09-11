@@ -160,10 +160,16 @@ func (p *Property) Get() string {
 // Set records a new value the node observed — the lamp was switched by
 // hand, a job fired — and publishes it if it changed. It does not call the
 // property's setter: that is for changes a panel asks for.
+//
+// An empty value means the node has none right now: no job armed, nothing
+// due. A panel shows it as unset. Only the node can empty a property — a
+// panel's SET must still pass the type check.
 func (p *Property) Set(v string) error {
-	v, err := p.typ.Check(v)
-	if err != nil {
-		return err
+	if v != "" {
+		var err error
+		if v, err = p.typ.Check(v); err != nil {
+			return err
+		}
 	}
 	p.mu.Lock()
 	changed := p.value != v

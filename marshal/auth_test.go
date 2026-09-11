@@ -30,7 +30,7 @@ func TestParseKDFRefusesOutOfBounds(t *testing.T) {
 		"argon2id|4194304|2|1|AAAAAAAAAAAAAAAAAAAAAA", // 4 GiB
 		"argon2id|19456|0|1|AAAAAAAAAAAAAAAAAAAAAA",
 		"argon2id|19456|2|0|AAAAAAAAAAAAAAAAAAAAAA",
-		"argon2id|19456|2|1|AAAA",       // salt too short
+		"argon2id|19456|2|1|AAAA",        // salt too short
 		"argon2id|19456|2|1|not base64!", // salt unreadable
 	} {
 		if _, err := ParseKDF(s); err == nil {
