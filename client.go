@@ -3,8 +3,10 @@ package monolink
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,6 +64,9 @@ type Client struct {
 
 	reconnectInterval time.Duration
 	dialTimeout       time.Duration
+	pingEvery         time.Duration // how often the hub is pinged
+	readWait          time.Duration // how long the hub may be silent, pongs included
+	writeWait         time.Duration // how long one frame may take to go out
 	log               *log.Logger
 	onConnect         func(*Client)
 
@@ -99,6 +104,9 @@ func New(nodeID, url string, opts ...Option) *Client {
 		url:               url,
 		reconnectInterval: 3 * time.Second,
 		dialTimeout:       5 * time.Second,
+		pingEvery:         30 * time.Second,
+		readWait:          75 * time.Second,
+		writeWait:         10 * time.Second,
 		log:               log.Default(),
 		handlers:          make(map[string]HandlerFunc),
 		slots:             make(chan struct{}, maxHandlers),
@@ -187,13 +195,24 @@ func (c *Client) SendRaw(wire string) error {
 	return c.writeRaw(wire)
 }
 
+// writeRaw sends one frame, and gives up after writeWait: a hub that stops
+// reading must not hold the sender, nor everyone waiting behind it on
+// connMu, nor Close.
 func (c *Client) writeRaw(wire string) error {
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
 	if c.conn == nil {
 		return fmt.Errorf("not connected")
 	}
-	return c.conn.WriteMessage(websocket.TextMessage, []byte(wire))
+	c.conn.SetWriteDeadline(time.Now().Add(c.writeWait))
+	if err := c.conn.WriteMessage(websocket.TextMessage, []byte(wire)); err != nil {
+		// A connection that failed a write takes no more: part of a frame
+		// may have gone. Closing it has the read loop dial again.
+		c.conn.Close()
+		c.conn = nil
+		return err
+	}
+	return nil
 }
 
 func (c *Client) dial(ctx context.Context) error {
@@ -207,6 +226,19 @@ func (c *Client) dial(ctx context.Context) error {
 	}
 	// Bound incoming allocation even if the peer ignores protocol limits.
 	conn.SetReadLimit(MaxFrame + 64)
+	// A hub that has gone quiet — not even answering pings — is gone: every
+	// frame, ping and pong moves the read deadline on.
+	alive := func() { conn.SetReadDeadline(time.Now().Add(c.readWait)) }
+	conn.SetPongHandler(func(string) error { alive(); return nil })
+	conn.SetPingHandler(func(data string) error {
+		alive()
+		err := conn.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(c.writeWait))
+		var ne net.Error
+		if errors.Is(err, websocket.ErrCloseSent) || errors.As(err, &ne) {
+			return nil // as gorilla's own handler: the read loop sees what broke
+		}
+		return err
+	})
 
 	// Do not retain a connection after Close.
 	c.connMu.Lock()
@@ -219,7 +251,35 @@ func (c *Client) dial(ctx context.Context) error {
 	}
 	c.conn = conn
 	c.connMu.Unlock()
+	go c.pinger(conn)
 	return nil
+}
+
+// pinger pings the hub on conn until it closes, so that a hub gone silent is
+// told from one with nothing to say.
+func (c *Client) pinger(conn *websocket.Conn) {
+	t := time.NewTicker(c.pingEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-t.C:
+			if conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(c.writeWait)) != nil {
+				return
+			}
+		}
+	}
+}
+
+// drop forgets conn, if it is still the connection, and closes it.
+func (c *Client) drop(conn *websocket.Conn) {
+	c.connMu.Lock()
+	if c.conn == conn {
+		c.conn = nil
+	}
+	c.connMu.Unlock()
+	conn.Close()
 }
 
 // connected runs hooks in order while the read loop handles their replies.
@@ -270,18 +330,22 @@ func (c *Client) readLoop() {
 			continue
 		}
 
+		conn.SetReadDeadline(time.Now().Add(c.readWait))
 		_, data, err := conn.ReadMessage()
 		if err != nil {
-			if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-				c.log.Printf("[%s] connection closed", c.nodeID)
+			select {
+			case <-c.done:
 				return
+			default:
 			}
-			c.log.Printf("[%s] read error: %v", c.nodeID, err)
-
-			c.connMu.Lock()
-			c.conn = nil
-			c.connMu.Unlock()
-
+			// A hub that closes cleanly — restarting, or a proxy going away —
+			// is dialled again as one that broke: the client is not done.
+			if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+				c.log.Printf("[%s] connection closed by the hub", c.nodeID)
+			} else {
+				c.log.Printf("[%s] read error: %v", c.nodeID, err)
+			}
+			c.drop(conn)
 			if !c.tryReconnect() {
 				return
 			}

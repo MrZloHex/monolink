@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/MrZloHex/monolink"
@@ -78,18 +79,56 @@ func SignInKey(ctx context.Context, c *monolink.Client, name, id string, key ed2
 	return parseSession(r)
 }
 
-// Enrol creates the first person with full grants and signs them in using the setup code.
-func Enrol(ctx context.Context, c *monolink.Client, code, name string, cred Credential) (Session, error) {
-	r, err := askAsNode(ctx, c, monolink.VerbAuth, NounEnrol, append([]string{code, name}, cred.Args()...)...)
-	if err != nil {
-		return Session{}, err
+// Proof shows marshal that whoever offers a key holds it: given one of
+// marshal's challenges, the arguments that answer it with that key. A code
+// says a key may be added; only the key can say it is the offerer's.
+type Proof func(nonce string) ([]string, error)
+
+// KeyProof proves a panel's own key: its signature over KeyMessage, as
+// signing in with it gives — name at panel.
+func KeyProof(key ed25519.PrivateKey, name, panel string) Proof {
+	return func(nonce string) ([]string, error) {
+		return []string{nonce, base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, KeyMessage(name, panel, nonce)))}, nil
 	}
-	return parseSession(r)
+}
+
+// PasskeyProof proves a passkey just made: assert has it answer nonce as
+// signing in does — in a browser, navigator.credentials.get allowing that
+// credential alone. The person is verified again, and the key shown to sign
+// for this site.
+func PasskeyProof(assert func(nonce string) (Assertion, error)) Proof {
+	return func(nonce string) ([]string, error) {
+		a, err := assert(nonce)
+		if err != nil {
+			return nil, err
+		}
+		return PasskeyArgs(nonce, a), nil
+	}
+}
+
+// Enrol creates the first person with full grants and signs them in using the setup code.
+func Enrol(ctx context.Context, c *monolink.Client, code, name string, cred Credential, prove Proof) (Session, error) {
+	return register(ctx, c, NounEnrol, code, name, cred, prove)
 }
 
 // Redeem adds a credential using an invitation code and signs the person in.
-func Redeem(ctx context.Context, c *monolink.Client, code, name string, cred Credential) (Session, error) {
-	r, err := askAsNode(ctx, c, monolink.VerbAuth, NounRedeem, append([]string{code, name}, cred.Args()...)...)
+func Redeem(ctx context.Context, c *monolink.Client, code, name string, cred Credential, prove Proof) (Session, error) {
+	return register(ctx, c, NounRedeem, code, name, cred, prove)
+}
+
+// register offers cred for name: the code, the name, the credential — its
+// label always, if empty — and the key's answer to a fresh challenge.
+func register(ctx context.Context, c *monolink.Client, noun, code, name string, cred Credential, prove Proof) (Session, error) {
+	nonce, err := Challenge(ctx, c)
+	if err != nil {
+		return Session{}, err
+	}
+	proof, err := prove(nonce)
+	if err != nil {
+		return Session{}, err
+	}
+	args := append(append([]string{code, name}, cred.Args()...), proof...)
+	r, err := askAsNode(ctx, c, monolink.VerbAuth, noun, args...)
 	if err != nil {
 		return Session{}, err
 	}
@@ -122,9 +161,19 @@ func parseSession(r monolink.Message) (Session, error) {
 	return Session{Token: r.Args[0], User: r.Args[1], Expires: exp}, nil
 }
 
+// A change to people, keys or grants names the session it is made in, by
+// its token: marshal takes it only from that session's panel and person,
+// and only within FreshSignIn of its sign-in — a panel's name says nothing
+// of which session, since every browser is MONOWEB. Sign in again for a
+// later change; the new session is the one to name.
+
+// FreshSignIn is how long after signing in a session may change people,
+// keys or grants.
+const FreshSignIn = 5 * time.Minute
+
 // Invite creates a one-time credential invitation; inviting others requires MARSHAL.NEW.INVITE.
-func Invite(ctx context.Context, c *monolink.Client, name string) (code string, expires time.Time, err error) {
-	r, err := ask(ctx, c, monolink.VerbNew, NounInvite, name)
+func Invite(ctx context.Context, c *monolink.Client, token, name string) (code string, expires time.Time, err error) {
+	r, err := ask(ctx, c, monolink.VerbNew, NounInvite, token, name)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -154,15 +203,29 @@ func Keys(ctx context.Context, c *monolink.Client, name string) ([]KeyInfo, erro
 }
 
 // RemoveKey removes a credential and its sessions; the last credential cannot be removed.
-func RemoveKey(ctx context.Context, c *monolink.Client, name, ref string) error {
-	_, err := ask(ctx, c, monolink.VerbStop, NounKey, name, ref)
+func RemoveKey(ctx context.Context, c *monolink.Client, token, name, ref string) error {
+	_, err := ask(ctx, c, monolink.VerbStop, NounKey, token, name, ref)
 	return err
 }
 
 // RemoveUser removes a person and ends their sessions.
-func RemoveUser(ctx context.Context, c *monolink.Client, name string) error {
-	_, err := ask(ctx, c, monolink.VerbStop, NounUser, name)
+func RemoveUser(ctx context.Context, c *monolink.Client, token, name string) error {
+	_, err := ask(ctx, c, monolink.VerbStop, NounUser, token, name)
 	return err
+}
+
+// SignOutEverywhere ends every session, invitation and ticket of name's —
+// for when a device is gone, and its token with it. Their keys stay. For
+// oneself it needs no fresh sign-in. It returns how many sessions ended.
+func SignOutEverywhere(ctx context.Context, c *monolink.Client, token, name string) (int, error) {
+	r, err := ask(ctx, c, monolink.VerbStop, NounSessions, token, name)
+	if err != nil {
+		return 0, err
+	}
+	if len(r.Args) != 2 {
+		return 0, fmt.Errorf("marshal: expected who and how many, got %d fields", len(r.Args))
+	}
+	return strconv.Atoi(r.Args[1])
 }
 
 // Users lists the people in the bubble.
@@ -178,14 +241,14 @@ func Grants(ctx context.Context, c *monolink.Client, user string) ([]string, err
 }
 
 // Grant lets a person do what pattern covers.
-func Grant(ctx context.Context, c *monolink.Client, user, pattern string) error {
-	_, err := ask(ctx, c, monolink.VerbSet, NounGrant, user, pattern)
+func Grant(ctx context.Context, c *monolink.Client, token, user, pattern string) error {
+	_, err := ask(ctx, c, monolink.VerbSet, NounGrant, token, user, pattern)
 	return err
 }
 
 // Revoke removes one grant.
-func Revoke(ctx context.Context, c *monolink.Client, user, pattern string) error {
-	_, err := ask(ctx, c, monolink.VerbStop, NounGrant, user, pattern)
+func Revoke(ctx context.Context, c *monolink.Client, token, user, pattern string) error {
+	_, err := ask(ctx, c, monolink.VerbStop, NounGrant, token, user, pattern)
 	return err
 }
 

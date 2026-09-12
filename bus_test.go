@@ -19,6 +19,7 @@ type testBus struct {
 	mu      sync.Mutex
 	clients map[*websocket.Conn]bool
 	frames  []string // everything relayed, for assertions
+	dialled int      // connections ever accepted
 }
 
 func newTestBus(t *testing.T) *testBus {
@@ -32,6 +33,7 @@ func newTestBus(t *testing.T) *testBus {
 		}
 		b.mu.Lock()
 		b.clients[c] = true
+		b.dialled++
 		b.mu.Unlock()
 		defer func() {
 			b.mu.Lock()
@@ -72,6 +74,22 @@ func (b *testBus) waitClients(t *testing.T, n int) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("bus has fewer than %d clients", n)
+}
+
+func (b *testBus) conns() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.dialled
+}
+
+// closeAll ends every connection as a hub going down cleanly does: a close
+// frame, which the client answers, and nothing more.
+func (b *testBus) closeAll() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for c := range b.clients {
+		c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, "restarting"), time.Now().Add(time.Second))
+	}
 }
 
 func (b *testBus) relayed() []string {

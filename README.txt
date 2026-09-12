@@ -65,6 +65,11 @@
   ▪ A panel qualifies itself with the person signed in: `c.SetActor("mzh")`
     sends as `MONOVIEW.mzh`.
   ▪ Replies nobody is waiting for still reach `Handle` and the inbox.
+  ▪ The connection is kept: after any close — a clean one too, a hub
+    restarting — the client dials again every `WithReconnect` interval (3 s;
+    0 gives up, and `Connected` says so). It pings every 30 s and leaves a hub
+    silent for 75 s; a frame that cannot go out in 10 s fails, and the
+    connection with it.
 
   ─── A PANEL'S TICKET ───
   ```go
@@ -77,6 +82,17 @@
   `Ticket.Check` refuses one expired, one lasting longer than `TicketTTL`
   (ten minutes, plus `ClockSkew`), and one signed in the future; the hub adds
   its own refusals. SPEC.txt §24.
+
+  ─── A PANEL'S KEY, AND CHANGES ───
+  ```go
+  s, err := marshal.Redeem(ctx, c, code, name, cred, marshal.KeyProof(key, name, c.NodeID()))
+  err = marshal.Grant(ctx, c, s.Token, "dasha", "VERTEX.*")
+  ```
+  marshal takes a key only with its answer to a challenge: `KeyProof` for a
+  panel's own key, `PasskeyProof` for a passkey just made. A change to people,
+  keys or grants names its session, which must be this panel's and signed in
+  within `FreshSignIn` (five minutes): for a later change, sign in again and
+  name the new session.
 
   ─── A NODE ───
   ```go
