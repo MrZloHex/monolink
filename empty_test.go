@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// A node may empty a property it has no value for — achtung with no job
-// armed has no NEXT — and panels see it emptied. A panel may not.
 func TestPropertyCanBeEmptiedOnlyByItsNode(t *testing.T) {
 	bus := newTestBus(t)
 	c := New("ACHTUNG", bus.URL, WithDialect(V2), WithReconnect(0), WithLogger(log.New(io.Discard, "", 0)))

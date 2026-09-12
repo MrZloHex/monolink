@@ -5,15 +5,7 @@ import (
 	"strings"
 )
 
-// Address is [bubble/]node[.actor]. SPEC.txt §11.
-//
-//	VERTEX            a node in this bubble
-//	MONOVIEW.mzh      a person at a panel
-//	dom/VERTEX        a node in another bubble   (reserved: rubikon)
-//	ALL               every node in this bubble
-//
-// Three axes, three separators, and the character classes do not overlap,
-// so no address is ambiguous.
+// Address is [bubble/]NODE[.actor]; ALL broadcasts (SPEC §11).
 type Address struct {
 	Bubble string // lower case, empty for this bubble
 	Node   string // upper case
@@ -61,8 +53,7 @@ func (a Address) String() string {
 	return s
 }
 
-// WithActor returns the address qualified by a person. A panel sends as
-// its node qualified by whoever is signed in: MONOVIEW.mzh.
+// WithActor returns a copy with the actor set.
 func (a Address) WithActor(actor string) Address {
 	a.Actor = actor
 	return a

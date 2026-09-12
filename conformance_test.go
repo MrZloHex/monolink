@@ -7,10 +7,7 @@ import (
 	"testing"
 )
 
-// The conformance table is the contract between every implementation of
-// the wire: this Go codec, the C one in ukaz, and monoweb's TypeScript. A
-// case goes into testdata/conformance.json before a codec changes, never
-// after.
+// Add conformance cases before changing codec behavior.
 
 type conformance struct {
 	Escape []struct {
@@ -165,8 +162,7 @@ func TestConformanceParse(t *testing.T) {
 				!sameArgs(got.Args, want.Args) {
 				t.Fatalf("Parse(%q)\n got  %+v\n want %+v", f.Wire, got, want)
 			}
-			// Every frame that parses must marshal back to itself, except
-			// lenient input, which is normalised.
+			// Round trips normalize lenient input.
 			if back, err := got.Marshal(); err != nil || back != f.Wire {
 				t.Errorf("round trip of %q = %q, %v", f.Wire, back, err)
 			}

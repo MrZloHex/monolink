@@ -16,6 +16,9 @@ import (
 // HandlerFunc processes an incoming message. Use req.Reply to respond via the hub.
 type HandlerFunc func(req *Request)
 
+// maxHandlers bounds concurrent request execution.
+const maxHandlers = 64
+
 type Option func(*Client)
 
 func WithReconnect(interval time.Duration) Option {
@@ -30,32 +33,27 @@ func WithDialTimeout(d time.Duration) Option {
 	return func(c *Client) { c.dialTimeout = d }
 }
 
-// WithTLS sets the TLS config for wss:// (client cert for mTLS, RootCAs, ServerName, etc.).
-// The dialer clones this config on each dial to avoid shared mutable state across goroutines.
+// WithTLS sets the wss:// TLS config, cloned on each dial.
 func WithTLS(cfg *tls.Config) Option {
 	return func(c *Client) { c.tlsConfig = cfg }
 }
 
-// WithOnConnect runs after every successful dial (including reconnects).
+// WithOnConnect runs after each connection on a separate goroutine; requests are safe.
 func WithOnConnect(fn func(*Client)) Option {
 	return func(c *Client) { c.onConnect = fn }
 }
 
-// WithDialect chooses the dialect this client originates messages in: V1
-// (the default, until the bubble has migrated) or V2. Replies always use
-// the dialect of the request they answer, whatever this says.
+// WithDialect selects outgoing V1 (default) or V2; replies echo the request dialect.
 func WithDialect(v int) Option {
 	return func(c *Client) { c.dialect = v }
 }
 
-// WithInbox enables a buffered channel of incoming Message values (e.g. Bubble Tea).
-// When the buffer is full, additional messages are dropped and logged.
+// WithInbox enables a buffered inbox; full buffers drop incoming messages.
 func WithInbox(size int) Option {
 	return func(c *Client) { c.inbox = make(chan Message, size) }
 }
 
-// Client is a WebSocket client to the MONOLITH hub (concentrator): connect, parse wire
-// messages, dispatch by verb, optional inbox fan-out, and reconnect.
+// Client manages the hub WebSocket, reconnection, and message dispatch.
 type Client struct {
 	nodeID string
 	url    string
@@ -72,6 +70,7 @@ type Client struct {
 
 	handlers  map[string]HandlerFunc
 	handlerMu sync.RWMutex
+	slots     chan struct{} // one per handler running; when full, a request is told BUSY
 
 	inbox chan Message
 
@@ -82,12 +81,15 @@ type Client struct {
 	hooks   []func(*Client) // run after every connect, after onConnect
 	hooksMu sync.Mutex
 
-	pending   map[string]*waiter // outstanding Requests, by id
+	pending   map[string]*waiter   // outstanding Requests, by id
+	late      map[string]time.Time // Requests given up on, by id: when
 	pendingMu sync.Mutex
 	idSeq     atomic.Uint64
 
-	done chan struct{}
-	wg   sync.WaitGroup
+	done      chan struct{}
+	wg        sync.WaitGroup
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // New creates a hub client. nodeID is uppercased and used as the wire FROM field.
@@ -99,9 +101,11 @@ func New(nodeID, url string, opts ...Option) *Client {
 		dialTimeout:       5 * time.Second,
 		log:               log.Default(),
 		handlers:          make(map[string]HandlerFunc),
+		slots:             make(chan struct{}, maxHandlers),
 		done:              make(chan struct{}),
 		dialect:           V1,
 		pending:           make(map[string]*waiter),
+		late:              make(map[string]time.Time),
 	}
 	c.idSeq.Store(seedID())
 	for _, o := range opts {
@@ -135,33 +139,29 @@ func (c *Client) Connect(ctx context.Context) error {
 	}
 	c.wg.Add(1)
 	go c.readLoop()
+	go c.connected()
 	return nil
 }
 
-// Close stops the client, closes the WebSocket, waits for the read loop, and closes the inbox channel if configured.
+// Close stops the connection and read loop, then closes the inbox. It is idempotent.
 func (c *Client) Close() error {
-	close(c.done)
-	c.connMu.Lock()
-	var err error
-	if c.conn != nil {
-		err = c.conn.Close()
-		c.conn = nil
-	}
-	c.connMu.Unlock()
-	c.wg.Wait()
-	if c.inbox != nil {
-		close(c.inbox)
-		c.inbox = nil
-	}
-	return err
+	c.closeOnce.Do(func() {
+		close(c.done)
+		c.connMu.Lock()
+		if c.conn != nil {
+			c.closeErr = c.conn.Close()
+			c.conn = nil
+		}
+		c.connMu.Unlock()
+		c.wg.Wait()
+		if c.inbox != nil {
+			close(c.inbox)
+		}
+	})
+	return c.closeErr
 }
 
-// Send originates a message in this client's dialect.
-//
-// In V1 it joins fields exactly as monolink v0.1 did, colons and all. That
-// is deliberate: v1 code in the bubble relies on it — monoview sends an
-// alarm's date and time as one "date:time" argument that v1 splits into
-// two. In V2 every argument is escaped and stays one field.
+// Send uses the configured dialect: raw field joining in V1, escaping in V2.
 func (c *Client) Send(to, verb, noun string, args ...string) error {
 	if c.dialect != V2 {
 		return c.writeRaw(Encode(to, verb, noun, c.nodeID, args...))
@@ -170,9 +170,7 @@ func (c *Client) Send(to, verb, noun string, args ...string) error {
 		To: to, Verb: verb, Noun: noun, Args: args})
 }
 
-// SendMessage marshals m in its own dialect and writes it. From defaults to
-// this node. A message that cannot be marshalled is refused, not sent
-// damaged.
+// SendMessage validates and sends m in its dialect; From defaults to this node.
 func (c *Client) SendMessage(m Message) error {
 	if m.From == "" {
 		m.From = c.nodeID
@@ -207,11 +205,25 @@ func (c *Client) dial(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Bound incoming allocation even if the peer ignores protocol limits.
+	conn.SetReadLimit(MaxFrame + 64)
 
+	// Do not retain a connection after Close.
 	c.connMu.Lock()
+	select {
+	case <-c.done:
+		c.connMu.Unlock()
+		conn.Close()
+		return fmt.Errorf("monolink: client closed")
+	default:
+	}
 	c.conn = conn
 	c.connMu.Unlock()
+	return nil
+}
 
+// connected runs hooks in order while the read loop handles their replies.
+func (c *Client) connected() {
 	if c.onConnect != nil {
 		c.onConnect(c)
 	}
@@ -222,12 +234,9 @@ func (c *Client) dial(ctx context.Context) error {
 	for _, h := range hooks {
 		h(c)
 	}
-	return nil
 }
 
-// OnConnect adds a function run after every successful connect, including
-// reconnects. Unlike WithOnConnect it can be added after New — which is how
-// a Node announces itself.
+// OnConnect adds a hook for each connection; register it before Connect to avoid missing one.
 func (c *Client) OnConnect(fn func(*Client)) {
 	c.hooksMu.Lock()
 	c.hooks = append(c.hooks, fn)
@@ -312,6 +321,7 @@ func (c *Client) tryReconnect() bool {
 		cancel()
 		if err == nil {
 			c.log.Printf("[%s] reconnected", c.nodeID)
+			go c.connected()
 			return true
 		}
 		c.log.Printf("[%s] reconnect failed: %v", c.nodeID, err)
@@ -319,7 +329,7 @@ func (c *Client) tryReconnect() bool {
 }
 
 func (c *Client) dispatch(msg Message) {
-	// A reply someone is waiting for goes to them, and only to them.
+	// Deliver pending replies before inbox or handler dispatch.
 	if c.deliverReply(msg) {
 		return
 	}
@@ -327,7 +337,8 @@ func (c *Client) dispatch(msg Message) {
 		select {
 		case c.inbox <- msg:
 		default:
-			c.log.Printf("[%s] inbox full, dropping: %s", c.nodeID, msg.Raw)
+			// Do not log frame arguments: they may contain credentials or private data.
+			c.log.Printf("[%s] inbox full, dropping %s %s from %s", c.nodeID, msg.Verb, msg.Noun, msg.From)
 		}
 	}
 
@@ -340,7 +351,29 @@ func (c *Client) dispatch(msg Message) {
 	}
 	c.handlerMu.RUnlock()
 
-	if ok {
-		go fn(&Request{Msg: msg, client: c})
+	if !ok {
+		return
 	}
+	select {
+	case c.slots <- struct{}{}:
+		go func() {
+			defer func() { <-c.slots }()
+			fn(&Request{Msg: msg, client: c})
+		}()
+	default:
+		c.overloaded(msg)
+	}
+}
+
+// overloaded replies BUSY to requests and drops other messages.
+func (c *Client) overloaded(msg Message) {
+	switch msg.Verb {
+	case VerbOK, VerbErr, VerbPong, VerbPub, VerbReg, VerbFire:
+	default:
+		if msg.Version == V2 && nodeOf(msg.To) == c.nodeID {
+			(&Request{Msg: msg, client: c}).Reply(VerbErr, CodeBusy, "too many requests at once")
+			return
+		}
+	}
+	c.log.Printf("[%s] every handler busy, dropping %s %s from %s", c.nodeID, msg.Verb, msg.Noun, msg.From)
 }

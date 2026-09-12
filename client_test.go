@@ -42,10 +42,6 @@ func TestRequestReplyV2(t *testing.T) {
 	waitFrame(t, bus, func(f string) bool { return strings.HasPrefix(f, "2:"+id+":VERTEX:LUCH:OK:") })
 }
 
-// Two questions to one node whose answers look identical except for their
-// content, answered in the opposite order to how they were asked. Under v1
-// correlation the answers swap; ukaz had to serialise such queries behind a
-// mutex for exactly this reason. Ids make it a non-issue.
 func TestConcurrentRequestsMatchedByID(t *testing.T) {
 	bus := newTestBus(t)
 	gov := bus.join(t, "GOVERNOR", WithDialect(V2))
@@ -95,8 +91,6 @@ func TestV1RequestsStillCorrelate(t *testing.T) {
 	waitFrame(t, bus, func(f string) bool { return f == "LUCH:OK:LAMP:VERTEX" })
 }
 
-// A node answers in the dialect it was asked in, whatever it speaks itself,
-// so nodes migrate one at a time without their correspondents noticing.
 func TestReplyUsesRequestDialect(t *testing.T) {
 	bus := newTestBus(t)
 	v1node := bus.join(t, "ACHTUNG") // speaks v1
@@ -117,9 +111,6 @@ func TestReplyUsesRequestDialect(t *testing.T) {
 	}
 }
 
-// v1 has no escaping, so a colon inside a v1 reply's argument goes out
-// joined, as monolink v0.1 sent it. Refusing it dropped the reply, and the
-// asker never learnt its request had failed.
 func TestV1ReplyKeepsLegacyJoin(t *testing.T) {
 	bus := newTestBus(t)
 	achtung := bus.join(t, "ACHTUNG")
@@ -133,8 +124,6 @@ func TestV1ReplyKeepsLegacyJoin(t *testing.T) {
 	waitFrame(t, bus, func(f string) bool { return f == "MONOVIEW:ERR:ADD:write jobs.json: disk full:ACHTUNG" })
 }
 
-// A client that speaks v1 can still ask a peer that reads only v2: both the
-// request and the wait for its answer follow the dialect asked for.
 func TestRequestDialectOverridesTheClients(t *testing.T) {
 	bus := newTestBus(t)
 	m := bus.join(t, "MARSHAL", WithDialect(V2))
@@ -205,8 +194,6 @@ func TestRequestHonoursContext(t *testing.T) {
 	}
 }
 
-// monoview reads replies from its inbox rather than calling Request. A reply
-// nobody is waiting for must still arrive there.
 func TestUnclaimedRepliesReachInbox(t *testing.T) {
 	bus := newTestBus(t)
 	achtung := bus.join(t, "ACHTUNG")
@@ -224,10 +211,6 @@ func TestUnclaimedRepliesReachInbox(t *testing.T) {
 	}
 }
 
-// In v1, Send joins fields exactly as v0.1 did. monoview relies on it: it
-// sends an alarm's date and time as one "date:time" argument and v1 splits
-// it in two. v2 escapes it and keeps it one field — which is why monoview's
-// alarm form has to change when it migrates.
 func TestSendDialects(t *testing.T) {
 	bus := newTestBus(t)
 	v1 := bus.join(t, "MONOVIEW")

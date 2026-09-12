@@ -5,16 +5,10 @@ import (
 	"runtime/debug"
 )
 
-// pseudoVersion matches the version Go stamps on a build from an untagged
-// commit: v0.0.0-20260910230053-59df2f9b670d+dirty. Long, and it says no
-// more than the commit does.
+// pseudoVersion matches the timestamp and hash in Go pseudo-versions.
 var pseudoVersion = regexp.MustCompile(`[0-9]{14}-[0-9a-f]{12}`)
 
-// BuildVersion is the version a node reports in REG:NODE and VERSION
-// (SPEC §37), read from the binary itself: the tag when built exactly at
-// one, otherwise the commit it was built from — with "-dirty" when the
-// tree had uncommitted changes — or "devel" when there is neither. Nothing
-// to keep up to date by hand, and never wrong about what is running.
+// BuildVersion returns the build version, commit (with -dirty if modified), or devel.
 func BuildVersion() string {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {

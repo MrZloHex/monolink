@@ -17,8 +17,7 @@ const (
 	VerbStop = "STOP"
 )
 
-// Error codes: the noun of an ERR reply. A closed set — SPEC.txt §13.
-// Anything else is a fault in the sender, not a new code.
+// Error codes used as ERR reply nouns (SPEC §13).
 const (
 	CodeVerb     = "VERB"     // no such verb here
 	CodeNoun     = "NOUN"     // no such noun for that verb

@@ -1,13 +1,4 @@
-// Package reservoir is the bulk plane. SPEC.txt Part V.
-//
-// The control plane carries meaning and never weight: a frame is never
-// larger than the smallest node can afford to read, and a voice clip
-// relayed to an ATmega328P is not a transport choice but a denial of
-// service. Audio, images, documents and firmware live here instead, named
-// by their content, and only the name crosses the bus.
-//
-// This file is the store. handler.go serves it over HTTPS; client.go
-// reads and writes it. The reservoir node is a thin wrapper around both.
+// Package reservoir provides content-addressed storage and HTTP transfers.
 package reservoir
 
 import (
@@ -24,11 +15,7 @@ import (
 	"time"
 )
 
-// Hash names an object by its content: sha256.<64 lower-case hex>.
-//
-// Content addressing is not fashion. It gives deduplication, integrity
-// without a second checksum, and a cache that cannot go stale — an object
-// never changes, so anything holding a copy holds the right one.
+// Hash identifies content as sha256.<64 lower-case hex>.
 type Hash string
 
 const hashPrefix = "sha256."
@@ -60,12 +47,8 @@ var (
 	ErrTooLarge = errors.New("reservoir: object too large")
 )
 
-// Store is a content-addressed object store on a directory.
-//
-// Layout: <dir>/o/<ab>/<hex> holds the bytes and <hex>.json the Meta, with
-// <ab> the first two hex digits so no directory grows without bound.
-// Writes go to <dir>/tmp and are renamed into place, so a crash never
-// leaves a half-written object under a valid name.
+// Store keeps objects at <dir>/o/<ab>/<hex> with adjacent .json metadata.
+// Temporary files are renamed into place after writing.
 type Store struct {
 	dir     string
 	ttl     time.Duration // unpinned objects older than this are swept
@@ -74,9 +57,7 @@ type Store struct {
 	mu sync.Mutex // serialises metadata updates
 }
 
-// Open prepares a store in dir. Unpinned objects expire after ttl; zero
-// keeps them until they are unpinned and swept by hand. maxSize bounds a
-// single object; zero means no bound.
+// Open prepares storage. ttl=0 disables sweeping; maxSize=0 disables object size limits.
 func Open(dir string, ttl time.Duration, maxSize int64) (*Store, error) {
 	for _, d := range []string{filepath.Join(dir, "o"), filepath.Join(dir, "tmp")} {
 		if err := os.MkdirAll(d, 0o750); err != nil {
@@ -91,8 +72,7 @@ func (s *Store) path(h Hash) string {
 	return filepath.Join(s.dir, "o", x[:2], x)
 }
 
-// Put stores an object and returns its name. Storing bytes that are
-// already present keeps one copy and refreshes its age.
+// Put stores content; duplicate uploads refresh its age.
 func (s *Store) Put(r io.Reader, mediaType string) (Meta, error) {
 	tmp, err := os.CreateTemp(filepath.Join(s.dir, "tmp"), "put-*")
 	if err != nil {
@@ -145,7 +125,7 @@ func (s *Store) Put(r io.Reader, mediaType string) (Meta, error) {
 	return m, s.writeMeta(m)
 }
 
-// Open returns the object's bytes and metadata. The caller closes the file.
+// Get opens the object and metadata; the caller must close the file.
 func (s *Store) Get(h Hash) (*os.File, Meta, error) {
 	s.mu.Lock()
 	m, err := s.readMeta(h)
@@ -179,8 +159,7 @@ func (s *Store) Pin(h Hash, pinned bool) error {
 	return s.writeMeta(m)
 }
 
-// Sweep deletes unpinned objects older than the store's ttl and reports
-// how many went. A store opened with ttl zero sweeps nothing.
+// Sweep removes expired unpinned objects; ttl=0 disables it.
 func (s *Store) Sweep(now time.Time) (int, error) {
 	if s.ttl <= 0 {
 		return 0, nil
@@ -205,8 +184,7 @@ func (s *Store) Sweep(now time.Time) (int, error) {
 	return removed, err
 }
 
-// Stats counts objects and their bytes — published by the reservoir node
-// as properties, like any other node's health.
+// Stats returns the object count and total size.
 func (s *Store) Stats() (objects int, bytes int64, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

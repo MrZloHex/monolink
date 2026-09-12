@@ -6,17 +6,8 @@ import (
 	"strings"
 )
 
-// Handler serves a Store over HTTP:
-//
-//	PUT    /o                  -> 201, body: sha256.<hex>
-//	GET    /o/<hash>           -> the bytes; Range supported; HEAD too
-//	POST   /o/<hash>/pin       -> 204, retain
-//	DELETE /o/<hash>/pin       -> 204, release
-//
-// Serve it only behind TLS that requires a client certificate from the
-// bubble's own CA. The handler does no authentication of its own: holding
-// a bubble certificate is what entitles a node to the bulk plane, exactly
-// as it does to the control plane.
+// Handler serves object uploads, downloads (including Range/HEAD), and pin changes.
+// It performs no authentication; serve behind TLS that verifies bubble client certificates.
 func Handler(s *Store) http.Handler {
 	mux := http.NewServeMux()
 
@@ -44,10 +35,10 @@ func Handler(s *Store) http.Handler {
 			return
 		}
 		defer f.Close()
-		// An object never changes, so anything may cache it forever.
+		// Allow private caching without exposing authenticated objects to shared caches.
 		w.Header().Set("Content-Type", m.Type)
 		w.Header().Set("ETag", `"`+string(h)+`"`)
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 		http.ServeContent(w, r, "", m.Created, f) // handles Range and HEAD
 	})
 

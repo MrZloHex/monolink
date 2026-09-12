@@ -8,11 +8,7 @@ import (
 	"time"
 )
 
-// Type is the type of a property or action argument. SPEC.txt §19.
-//
-// A type is a contract with the panels: they render controls from it — a
-// slider for an int with a range, a switch for a bool, a picker for an
-// enum — rather than from a list someone typed.
+// Type describes a property or action argument (SPEC §19).
 type Type struct {
 	Kind   string   // one of the Kind* constants
 	Min    int64    // int
@@ -45,8 +41,7 @@ func Blob() Type                 { return Type{Kind: KindBlob} }
 // ErrValue reports a value that does not fit its type.
 var ErrValue = errors.New("monolink: value does not fit its type")
 
-// Params is the type's REG parameter field: an int's range, an enum's
-// values, a str's length. Empty for the rest.
+// Params encodes the type parameters for REG.
 func (t Type) Params() string {
 	switch t.Kind {
 	case KindInt:
@@ -61,8 +56,7 @@ func (t Type) Params() string {
 	return ""
 }
 
-// ParseType rebuilds a Type from the kind and params fields of a REG — what
-// a panel does to render a control.
+// ParseType decodes a REG type and its parameters.
 func ParseType(kind, params string) (Type, error) {
 	switch kind {
 	case KindNone, KindBool, KindTime, KindDur, KindBlob:
@@ -97,10 +91,7 @@ func ParseType(kind, params string) (Type, error) {
 	return Type{}, fmt.Errorf("%w: unknown kind %q", ErrValue, kind)
 }
 
-// Check validates a value and returns its canonical form: "on" becomes
-// "ON", "007" becomes "7", a duration is normalised. Nodes store and
-// publish the canonical form, so panels never see two spellings of one
-// value.
+// Check validates and canonicalizes a value.
 func (t Type) Check(v string) (string, error) {
 	bad := func() (string, error) { return "", fmt.Errorf("%w: %q is not %s", ErrValue, v, t.Kind) }
 	switch t.Kind {
@@ -131,6 +122,12 @@ func (t Type) Check(v string) (string, error) {
 		if len(v) > max {
 			return "", fmt.Errorf("%w: %d bytes, at most %d", ErrValue, len(v), max)
 		}
+		// Reject controls that could execute terminal escape sequences.
+		for i := 0; i < len(v); i++ {
+			if v[i] < 0x20 || v[i] == 0x7f {
+				return "", fmt.Errorf("%w: a control character at byte %d", ErrValue, i)
+			}
+		}
 		return v, nil
 	case KindEnum:
 		for _, e := range t.Values {
@@ -160,9 +157,7 @@ func (t Type) Check(v string) (string, error) {
 	return "", fmt.Errorf("%w: unknown kind %q", ErrValue, t.Kind)
 }
 
-// IsBlob reports whether s names an object: sha256.<64 lower-case hex>.
-// Colon-free by construction, so a handle crosses the control plane as an
-// ordinary argument.
+// IsBlob validates sha256.<64 lower-case hex>.
 func IsBlob(s string) bool {
 	const prefix = "sha256."
 	if len(s) != len(prefix)+64 || !strings.HasPrefix(s, prefix) {

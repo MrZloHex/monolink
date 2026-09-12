@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// lamp builds the node the spec uses as its example: vertex, a lamp, a
-// brightness, a buzzer. It announces on connect.
 func lamp(t *testing.T, bus *testBus, onSet func(string) error) (*Client, *Node) {
 	t.Helper()
 	c := New("VERTEX", bus.URL, WithDialect(V2), WithReconnect(0), WithLogger(log.New(io.Discard, "", 0)))
@@ -173,8 +171,6 @@ func TestRollCall(t *testing.T) {
 	}
 }
 
-// v1 traffic, and v2 nouns the node does not own, reach the node's old
-// handlers: a service migrates one noun at a time.
 func TestNodeFallsThroughToLegacyHandlers(t *testing.T) {
 	bus := newTestBus(t)
 	c, _ := lamp(t, bus, nil)
@@ -245,7 +241,6 @@ func TestTypes(t *testing.T) {
 			t.Errorf("%s.Check(%q) = %q, want an error", c.t.Kind, c.in, got)
 		}
 	}
-	// A panel rebuilds the type from REG and gets the same contract back.
 	for _, want := range []Type{Int(0, 255), Enum("SOLID", "A|B"), Str(64), Bool(), Blob()} {
 		got, err := ParseType(want.Kind, want.Params())
 		if err != nil || got.Kind != want.Kind || got.Min != want.Min || got.Max != want.Max ||

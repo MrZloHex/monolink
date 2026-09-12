@@ -144,7 +144,6 @@ func TestRangeRequests(t *testing.T) {
 	}
 }
 
-// A copy damaged on disk must not be believed. The name is the checksum.
 func TestCorruptionIsCaught(t *testing.T) {
 	s := newStore(t, 0, 0)
 	c := serve(t, s)

@@ -13,8 +13,6 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// testBus is an in-process concentrator: it relays every frame to every
-// other client and understands none of them, exactly like the real one.
 type testBus struct {
 	URL string
 
@@ -61,8 +59,6 @@ func newTestBus(t *testing.T) *testBus {
 	return b
 }
 
-// waitClients blocks until n clients are attached, so a test does not send
-// before its peer is listening.
 func (b *testBus) waitClients(t *testing.T, n int) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -84,7 +80,6 @@ func (b *testBus) relayed() []string {
 	return append([]string(nil), b.frames...)
 }
 
-// join connects a node to the bus and closes it when the test ends.
 func (b *testBus) join(t *testing.T, node string, opts ...Option) *Client {
 	t.Helper()
 	opts = append([]Option{

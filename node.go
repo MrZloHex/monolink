@@ -5,21 +5,10 @@ import (
 	"strconv"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
-// The object model. SPEC.txt Part IV.
-//
-// A Node owns typed properties and actions, answers GET, SET and DO for
-// them, announces itself with REG, and publishes a property whenever it
-// changes. It keeps no list of who is listening: it announces to ALL and
-// who cares is not its problem, which is what lets the smallest node take
-// part without pretending to be a server.
-//
-// A Node handles v2 only. Every v1 message, and every v2 message for a
-// noun the Node does not own, falls through to the client's "*" handler,
-// so a service migrates one noun at a time with its old handlers intact.
-
-// Class is what a node promises about its limits. SPEC.txt §7.
+// Class identifies a node capability tier (SPEC §7).
 type Class int
 
 const (
@@ -29,7 +18,7 @@ const (
 	ClassPanel   Class = 3 // acts for a person
 )
 
-// NodeInfo is what a node says about itself in REG:NODE.
+// NodeInfo contains REG:NODE metadata.
 type NodeInfo struct {
 	Class    Class
 	Product  string // lower case, e.g. "achtung"
@@ -37,8 +26,7 @@ type NodeInfo struct {
 	MaxFrame int // 0 means the default for the class
 }
 
-// Fail is the error a property setter or action returns to choose its ERR
-// code. Any other error is answered as ERR:INTERNAL.
+// Fail selects an ERR code; other callback errors produce ERR:INTERNAL.
 func Fail(code, detail string) error { return &ReplyError{Code: code, Detail: detail} }
 
 // Property is a named, typed value a node owns.
@@ -56,7 +44,7 @@ type Property struct {
 	value string
 }
 
-// Action is something a node can be asked to do, which is not a value.
+// Action describes an executable node command.
 type Action struct {
 	name string
 	desc string
@@ -77,8 +65,8 @@ type Node struct {
 	actOrder []string
 }
 
-// NewNode attaches the object model to c. Create it before Connect so the
-// first connection announces it; UPTIME and VERSION are registered for you.
+// NewNode attaches the object model and registers UPTIME and VERSION.
+// Call it before Connect to announce on the first connection.
 func NewNode(c *Client, info NodeInfo) *Node {
 	if info.MaxFrame == 0 {
 		info.MaxFrame = MaxFrame
@@ -106,16 +94,13 @@ func (n *Node) Prop(name string, t Type, desc string) *Property {
 	return n.add(&Property{name: name, desc: desc, typ: t})
 }
 
-// WritableProp registers a property panels may set. onSet applies the
-// change to the world — the lamp, the printer — and returns an error to
-// refuse it; the stored value changes only if it succeeds. It receives the
-// canonical form. Return Fail to choose the ERR code.
+// WritableProp registers a writable property. onSet receives a canonical value;
+// only success updates stored state. Return Fail to select an ERR code.
 func (n *Node) WritableProp(name string, t Type, desc string, onSet func(v string) error) *Property {
 	return n.add(&Property{name: name, desc: desc, typ: t, writable: true, onSet: onSet})
 }
 
-// Computed registers a read-only property whose value is produced when it
-// is asked for. It is not published on change; there is no change to see.
+// Computed registers a read-only getter; its value is not published on change.
 func (n *Node) Computed(name string, t Type, desc string, get func() string) *Property {
 	return n.add(&Property{name: name, desc: desc, typ: t, compute: get})
 }
@@ -131,9 +116,7 @@ func (n *Node) add(p *Property) *Property {
 	return p
 }
 
-// Action registers something the node does. run returns the results to
-// answer with, or an error. It runs on its own goroutine and the reply goes
-// when it returns, so a long action simply takes long.
+// Action registers a command callback that runs in a handler goroutine.
 func (n *Node) Action(name string, arg Type, desc string, run func(req *Request, arg string) ([]string, error)) {
 	n.mu.Lock()
 	if _, dup := n.acts[name]; !dup {
@@ -143,8 +126,7 @@ func (n *Node) Action(name string, arg Type, desc string, run func(req *Request,
 	n.mu.Unlock()
 }
 
-// NeedsConfirm marks a property a panel must confirm before applying a
-// spoken change to it — anything where a misheard number costs something.
+// NeedsConfirm requires panel confirmation for spoken changes.
 func (p *Property) NeedsConfirm() *Property { p.confirm = true; return p }
 
 // Get returns the current value.
@@ -157,13 +139,8 @@ func (p *Property) Get() string {
 	return p.value
 }
 
-// Set records a new value the node observed — the lamp was switched by
-// hand, a job fired — and publishes it if it changed. It does not call the
-// property's setter: that is for changes a panel asks for.
-//
-// An empty value means the node has none right now: no job armed, nothing
-// due. A panel shows it as unset. Only the node can empty a property — a
-// panel's SET must still pass the type check.
+// Set stores and publishes a changed value without calling onSet.
+// An empty value clears the property; remote SET still requires type validation.
 func (p *Property) Set(v string) error {
 	if v != "" {
 		var err error
@@ -189,9 +166,8 @@ func (n *Node) publish(name, v string) {
 		To: All, Verb: VerbPub, Noun: name, Args: []string{v}})
 }
 
-// Announce registers the node, its properties and actions, and publishes
-// every current value, so a panel that joins late is not left guessing.
-// It runs on every connect, and when anyone calls the roll: GET:REG.
+// Announce registers the node, properties, and actions, then publishes values.
+// It runs on connect and GET:REG.
 func (n *Node) Announce() error {
 	send := func(noun string, args ...string) error {
 		return n.c.SendMessage(Message{Version: V2, ID: n.c.NewID(), From: n.c.Address(),
@@ -237,8 +213,7 @@ func (n *Node) Announce() error {
 	return nil
 }
 
-// handle serves PING, GET, SET and DO for what this node owns, and passes
-// everything else to the client's "*" handler.
+// handle serves owned v2 commands; others reach the catch-all handler.
 func (n *Node) handle(req *Request) {
 	m := req.Msg
 	mine := m.Version == V2 && (nodeOf(m.To) == n.c.nodeID || m.To == All)
@@ -287,7 +262,7 @@ func (n *Node) serve(req *Request) bool {
 		}
 		v, err := p.typ.Check(m.Args[0])
 		if err != nil {
-			req.Reply(VerbErr, CodeArg, err.Error())
+			req.Reply(VerbErr, CodeArg, detail(err.Error()))
 			return true
 		}
 		if p.onSet != nil {
@@ -315,7 +290,7 @@ func (n *Node) serve(req *Request) bool {
 			}
 			v, err := a.arg.Check(m.Args[0])
 			if err != nil {
-				req.Reply(VerbErr, CodeArg, err.Error())
+				req.Reply(VerbErr, CodeArg, detail(err.Error()))
 				return true
 			}
 			arg = v
@@ -343,8 +318,23 @@ func (n *Node) prop(name string) *Property {
 func replyErr(req *Request, err error) {
 	var re *ReplyError
 	if errors.As(err, &re) {
-		req.Reply(VerbErr, re.Code, re.Detail)
+		req.Reply(VerbErr, re.Code, detail(re.Detail))
 		return
 	}
-	req.Reply(VerbErr, CodeInternal, err.Error())
+	// Keep internal error details out of replies.
+	req.client.log.Printf("[%s] %s %s failed: %v", req.client.nodeID, req.Msg.Verb, req.Msg.Noun, err)
+	req.Reply(VerbErr, CodeInternal)
+}
+
+// detail truncates at a UTF-8 boundary, allowing for 3x escape expansion.
+func detail(s string) string {
+	const max = MaxField / 3
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }

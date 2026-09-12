@@ -20,7 +20,6 @@ func listen(t *testing.T) *Listener {
 	return l
 }
 
-// echo accepts connections and echoes them, reporting each accepted Conn.
 func echo(l *Listener) <-chan *Conn {
 	got := make(chan *Conn, 4)
 	go func() {
@@ -101,7 +100,6 @@ func TestExpiredAndRevokedTokensAreRefused(t *testing.T) {
 	}
 }
 
-// The offer crosses the control plane as an ordinary OK:STREAM reply.
 func TestOfferCrossesTheBus(t *testing.T) {
 	l := listen(t)
 	o, _ := l.Offer("AUDIO", "opus", time.Minute)

@@ -1,17 +1,4 @@
-// Package stream is the stream plane. SPEC.txt §22.
-//
-// A clip is an object and belongs in reservoir. A doorbell is not: it never
-// ends. The control plane negotiates a stream, and then the two nodes
-// concerned connect directly; no sample ever touches the bus, and no third
-// node is told it happened.
-//
-//	caller  -- NEW:STREAM:<kind> ----------------------> service   (bus)
-//	caller  <- OK:STREAM:<host>:<port>:<token>:<codec> - service   (bus)
-//	caller  ===== direct connection, token first =====> service   (TLS)
-//	caller  -- STOP:STREAM:<token> ---------------------> service   (bus)
-//
-// The token is single use and short lived: it proves the caller is the one
-// who was invited, and is worthless once used.
+// Package stream provides direct TCP/TLS streams negotiated on the control bus.
 package stream
 
 import (
@@ -37,8 +24,7 @@ var (
 	ErrOffer   = errors.New("stream: not a stream offer")
 )
 
-// Offer is how a service answers NEW:STREAM: where to connect, and the
-// token to present on arrival.
+// Offer contains the endpoint, token, and codec for a stream.
 type Offer struct {
 	Host  string
 	Port  int
@@ -76,8 +62,7 @@ type invite struct {
 	expires     time.Time
 }
 
-// Listener accepts stream connections for the tokens it has issued, and
-// nothing else.
+// Listener accepts connections carrying issued tokens.
 type Listener struct {
 	ln   net.Listener
 	host string // what callers are told to dial
@@ -87,9 +72,8 @@ type Listener struct {
 	invites map[string]invite
 }
 
-// Listen opens a stream listener on addr and advertises it as host in
-// offers. tlsCfg must require client certificates from the bubble's CA; nil
-// is plain TCP, for tests only.
+// Listen binds addr and advertises host. TLS must verify bubble client certificates;
+// nil permits plain TCP for tests.
 func Listen(addr, host string, tlsCfg *tls.Config) (*Listener, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -102,8 +86,7 @@ func Listen(addr, host string, tlsCfg *tls.Config) (*Listener, error) {
 		invites: map[string]invite{}}, nil
 }
 
-// Offer issues a single-use token, valid for ttl, and returns the reply to
-// send: req.Reply(monolink.VerbOK, stream.NounStream, offer.Args()...).
+// Offer issues a single-use token valid for ttl.
 func (l *Listener) Offer(kind, codec string, ttl time.Duration) (Offer, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -116,16 +99,14 @@ func (l *Listener) Offer(kind, codec string, ttl time.Duration) (Offer, error) {
 	return Offer{Host: l.host, Port: l.port, Token: tok, Codec: codec}, nil
 }
 
-// Revoke withdraws a token that has not been used — STOP:STREAM before
-// anyone arrived.
+// Revoke invalidates an unused token.
 func (l *Listener) Revoke(token string) {
 	l.mu.Lock()
 	delete(l.invites, token)
 	l.mu.Unlock()
 }
 
-// Accept returns the next connection that presents a valid, unexpired,
-// unused token. Anything else is told no and closed.
+// Accept consumes a valid, unexpired token and returns its connection.
 func (l *Listener) Accept() (*Conn, error) {
 	for {
 		raw, err := l.ln.Accept()
@@ -164,8 +145,8 @@ func (l *Listener) Addr() net.Addr { return l.ln.Addr() }
 // Close stops accepting.
 func (l *Listener) Close() error { return l.ln.Close() }
 
-// Dial connects to an offer and presents its token. tlsCfg carries the
-// caller's bubble certificate; nil is plain TCP, for tests only.
+// Dial connects and presents the token. TLS carries the client certificate;
+// nil permits plain TCP for tests.
 func Dial(ctx context.Context, o Offer, tlsCfg *tls.Config) (net.Conn, error) {
 	addr := net.JoinHostPort(o.Host, strconv.Itoa(o.Port))
 	var c net.Conn
@@ -198,8 +179,7 @@ func Dial(ctx context.Context, o Offer, tlsCfg *tls.Config) (net.Conn, error) {
 	return c, nil
 }
 
-// readLine reads up to a newline one byte at a time, so nothing after the
-// handshake is consumed from the stream.
+// readLine reads bytewise to leave stream payload bytes untouched.
 func readLine(c net.Conn) (string, error) {
 	var buf [80]byte
 	for n := 0; n < len(buf); n++ {

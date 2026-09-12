@@ -229,18 +229,18 @@
     },
     {
       "name": "v2 free text with colons and a percent",
-      "wire": "2:m1:MONOWEB.dasha:POCHTA:DO:SEND.MSG:mzh:at 14%3A30%2C 100%25 sure",
+      "wire": "2:m1:MONOWEB.dasha:SYNAPSE:DO:SEND.MSG:mzh:at 14%3A30%2C 100%25 sure",
       "ok": false,
       "why": "%2C is not a known escape"
     },
     {
       "name": "v2 free text with colons and a percent, correctly escaped",
-      "wire": "2:m1:MONOWEB.dasha:POCHTA:DO:SEND.MSG:mzh:at 14%3A30, 100%25 sure",
+      "wire": "2:m1:MONOWEB.dasha:SYNAPSE:DO:SEND.MSG:mzh:at 14%3A30, 100%25 sure",
       "ok": true,
       "version": 2,
       "id": "m1",
       "from": "MONOWEB.dasha",
-      "to": "POCHTA",
+      "to": "SYNAPSE",
       "verb": "DO",
       "noun": "SEND.MSG",
       "args": [

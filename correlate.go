@@ -7,14 +7,10 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
-// Request/reply correlation. SPEC.txt §12.
-//
-// v2 matches a reply to its request by id. v1 has no ids, so a v1 reply
-// goes to the oldest outstanding request addressed to its sender — best
-// effort, and the reason ukaz once had to put two unrelated queries behind
-// one mutex. Migrating to v2 is what removes the guesswork.
+// V2 correlates replies by ID; V1 matches the oldest request to the sender.
 
 // ReplyError is an ERR answer to a Request.
 type ReplyError struct {
@@ -37,8 +33,7 @@ type waiter struct {
 	seq     uint64 // for v1 oldest-first matching
 }
 
-// NewID returns a fresh v2 id: 1..8 of [0-9a-z], distinct from any other
-// this client has issued recently.
+// NewID returns a v2 ID of 1..8 lower-case base-36 characters.
 func (c *Client) NewID() string {
 	id := strconv.FormatUint(c.idSeq.Add(1), 36)
 	if len(id) > MaxID {
@@ -47,8 +42,7 @@ func (c *Client) NewID() string {
 	return id
 }
 
-// seedID starts the id counter somewhere random, so a node that restarts
-// does not reuse the ids of requests still being answered from before.
+// Randomize IDs to reduce collisions with replies surviving a restart.
 func seedID() uint64 {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -57,8 +51,7 @@ func seedID() uint64 {
 	return binary.LittleEndian.Uint64(b[:]) % 1_000_000_000
 }
 
-// Address is this client on the wire: its node, qualified by the person
-// signed in, if any — MONOVIEW.mzh.
+// Address returns the node address qualified by its current actor.
 func (c *Client) Address() string {
 	c.actorMu.RLock()
 	defer c.actorMu.RUnlock()
@@ -68,8 +61,7 @@ func (c *Client) Address() string {
 	return c.nodeID + "." + c.actor
 }
 
-// SetActor records who is signed in at this panel; empty signs them out.
-// Only panels act for people. SPEC.txt §23.
+// SetActor sets the wire actor; empty clears it. It does not end the session.
 func (c *Client) SetActor(actor string) error {
 	if actor != "" {
 		if _, err := ParseAddress(c.nodeID + "." + actor); err != nil {
@@ -95,9 +87,17 @@ func (c *Client) Request(ctx context.Context, to, verb, noun string, args ...str
 	return c.RequestDialect(ctx, c.dialect, to, verb, noun, args...)
 }
 
-// RequestDialect is Request in a chosen dialect, for a peer that reads only
-// one: MARSHAL takes v2 whatever the panel asking otherwise speaks.
+// RequestDialect sends a request using the chosen wire dialect.
 func (c *Client) RequestDialect(ctx context.Context, dialect int, to, verb, noun string, args ...string) (Message, error) {
+	return c.request(ctx, dialect, c.Address(), to, verb, noun, args...)
+}
+
+// RequestAsNode sends v2 without an actor, for calls before ticket presentation.
+func (c *Client) RequestAsNode(ctx context.Context, to, verb, noun string, args ...string) (Message, error) {
+	return c.request(ctx, V2, c.nodeID, to, verb, noun, args...)
+}
+
+func (c *Client) request(ctx context.Context, dialect int, from, to, verb, noun string, args ...string) (Message, error) {
 	id := c.NewID()
 	w := &waiter{ch: make(chan Message, 1), node: nodeOf(to), version: dialect, seq: c.idSeq.Load()}
 
@@ -112,7 +112,7 @@ func (c *Client) RequestDialect(ctx context.Context, dialect int, to, verb, noun
 
 	var err error
 	if dialect == V2 {
-		err = c.SendMessage(Message{Version: V2, ID: id, From: c.Address(),
+		err = c.SendMessage(Message{Version: V2, ID: id, From: from,
 			To: to, Verb: verb, Noun: noun, Args: args})
 	} else {
 		err = c.writeRaw(Encode(to, verb, noun, c.nodeID, args...))
@@ -128,14 +128,16 @@ func (c *Client) RequestDialect(ctx context.Context, dialect int, to, verb, noun
 		}
 		return r, nil
 	case <-ctx.Done():
+		if dialect == V2 {
+			c.abandon(id)
+		}
 		return Message{}, ctx.Err()
 	case <-c.done:
 		return Message{}, fmt.Errorf("monolink: client closed")
 	}
 }
 
-// deliverReply hands msg to the Request waiting for it. Reports whether
-// it did; an unclaimed message is dispatched as usual.
+// deliverReply routes matching replies to waiters and suppresses known late replies.
 func (c *Client) deliverReply(msg Message) bool {
 	if msg.Verb != VerbOK && msg.Verb != VerbErr {
 		return false
@@ -150,6 +152,10 @@ func (c *Client) deliverReply(msg Message) bool {
 	if msg.Version == V2 && msg.ID != "" {
 		if cand, ok := c.pending[msg.ID]; ok && cand.node == from {
 			w = cand
+		} else if _, ok := c.late[msg.ID]; ok {
+			delete(c.late, msg.ID)
+			c.pendingMu.Unlock()
+			return true // the answer to a request given up on: nobody's
 		}
 	} else {
 		for _, cand := range c.pending {
@@ -169,6 +175,22 @@ func (c *Client) deliverReply(msg Message) bool {
 	default:
 		return false // already answered; let it through as an ordinary message
 	}
+}
+
+// lateFor is how long the id of a request given up on is remembered.
+const lateFor = 5 * time.Minute
+
+// abandon suppresses late replies that might expose credentials through the inbox.
+func (c *Client) abandon(id string) {
+	now := time.Now()
+	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
+	for k, at := range c.late {
+		if now.Sub(at) > lateFor {
+			delete(c.late, k)
+		}
+	}
+	c.late[id] = now
 }
 
 // nodeOf strips bubble and actor from an address: dom/MONOVIEW.mzh -> MONOVIEW.

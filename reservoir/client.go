@@ -22,9 +22,8 @@ type Client struct {
 	hc   *http.Client
 }
 
-// NewClient talks to the reservoir at baseURL, e.g. https://reservoir:8444.
-// tlsCfg carries the node's client certificate — the same one it uses on
-// the control plane. Nil uses plain HTTP, which is for tests only.
+// NewClient uses baseURL and an optional client TLS config.
+// Use HTTPS in production; the URL scheme selects the transport.
 func NewClient(baseURL string, tlsCfg *tls.Config) *Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	if tlsCfg != nil {
@@ -33,8 +32,7 @@ func NewClient(baseURL string, tlsCfg *tls.Config) *Client {
 	return &Client{base: strings.TrimRight(baseURL, "/"), hc: &http.Client{Transport: tr}}
 }
 
-// Put stores an object and returns its name, to be passed on the control
-// plane wherever the bytes themselves would not fit.
+// Put uploads an object and returns its hash.
 func (c *Client) Put(ctx context.Context, r io.Reader, mediaType string) (Hash, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.base+"/o", r)
 	if err != nil {
@@ -58,9 +56,8 @@ func (c *Client) Put(ctx context.Context, r io.Reader, mediaType string) (Hash, 
 	return ParseHash(strings.TrimSpace(string(b)))
 }
 
-// Get opens an object. The bytes are checked against the name as they are
-// read: a copy that has been damaged anywhere between the disk and here
-// fails at the end with ErrCorrupt rather than being believed.
+// Get streams an object; read to EOF and check errors to verify its hash.
+// Closing early does not verify integrity.
 func (c *Client) Get(ctx context.Context, h Hash) (io.ReadCloser, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/o/"+string(h), nil)
 	if err != nil {

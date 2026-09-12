@@ -6,14 +6,9 @@ import (
 	"strings"
 )
 
-// Two dialects share the wire. SPEC.txt Part III.
-//
-//	v1   TO:VERB:NOUN[:ARG...]:FROM                 no escaping
-//	v2   2:ID:FROM:TO:VERB:NOUN[:ARG...]            escaped, correlated
-//
-// A v2 frame begins with a digit and a v1 frame with a letter, so one
-// character tells them apart and both can run on one bus while nodes
-// migrate. Parse accepts both. Marshal writes whichever Version says.
+// Wire formats (SPEC Part III):
+// v1: TO:VERB:NOUN[:ARG...]:FROM
+// v2: 2:ID:FROM:TO:VERB:NOUN[:ARG...]
 const Sep = ":"
 
 // Dialects.
@@ -22,8 +17,7 @@ const (
 	V2 = 2
 )
 
-// Message is one frame, decoded. Args hold decoded values: a colon a
-// person typed is a colon here, whatever it was on the wire.
+// Message is a decoded frame; Args contain unescaped values.
 type Message struct {
 	Version int    // V1 or V2; zero marshals as V1
 	ID      string // v2 only: correlates a reply to its request
@@ -134,9 +128,7 @@ func (m Message) validateV2() error {
 	return nil
 }
 
-// Marshal encodes the message in its dialect. It refuses rather than
-// corrupts: a v1 argument containing a colon is an error, because v1 has
-// no way to carry one.
+// Marshal encodes the frame, rejecting colons in v1 fields.
 func (m Message) Marshal() (string, error) {
 	if m.Version == V2 {
 		if err := m.validateV2(); err != nil {
@@ -169,8 +161,7 @@ func (m Message) Marshal() (string, error) {
 	return strings.Join(fields, Sep), nil
 }
 
-// String is the wire form, or the received frame if the message cannot be
-// marshalled. For logs; use Marshal to send.
+// String returns the wire form, falling back to Raw on encoding errors.
 func (m Message) String() string {
 	if s, err := m.Marshal(); err == nil {
 		return s

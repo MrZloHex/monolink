@@ -5,19 +5,7 @@ import (
 	"strings"
 )
 
-// Two escaping layers, and only two. SPEC.txt §10, §14.
-//
-// Field layer — every field of a v2 frame:
-//
-//	"%" -> "%25"   ":" -> "%3A"
-//
-// Record layer — inside each part of a structured argument, before the
-// parts are joined with "|" and the result escaped as an ordinary field:
-//
-//	"%" -> "%25"   "|" -> "%7C"
-//
-// Nothing is ever sanitised. Rewriting what a person typed is not an
-// acceptable answer to a framing problem.
+// Fields escape % and :; record parts escape % and | before field escaping.
 
 // ErrEscape reports a "%" that does not begin a known escape.
 var ErrEscape = errors.New("monolink: bad escape")
@@ -42,15 +30,12 @@ func Escape(s string) string {
 	return b.String()
 }
 
-// Unescape decodes a v2 field. Only %25 and %3A are known; hex digits may be
-// either case on read. Anything else after "%" is an error, never passed
-// through, so two implementations cannot quietly disagree.
+// Unescape accepts only %25 and %3A (case-insensitive hex).
 func Unescape(s string) (string, error) {
 	return unescape(s, map[string]byte{"25": '%', "3A": ':'})
 }
 
-// Record joins parts into one structured argument. Pass the result as an
-// ordinary argument; the field layer is applied when the frame is written.
+// Record escapes and joins parts; apply field escaping when sending.
 func Record(parts ...string) string {
 	enc := make([]string, len(parts))
 	for i, p := range parts {
