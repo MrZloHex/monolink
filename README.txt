@@ -26,6 +26,15 @@
   The bus carries meaning, never weight.
 
   ───────────────────────────────────────────────────────────────
+  ▓ VERSIONS
+  Consumed as a published module: tag, then `go get` in each consumer.
+  ▪ v0.3.1 (2026-09-13) — marshal changes that name their session, a Proof
+    for Enrol and Redeem; the client dials again after a clean close,
+    pings, and gives a write 10 s.
+  ▪ v0.3.0 (2026-09-12) — passkeys, tickets, RequestAsNode, SecureTLS; no
+    frame arguments in logs; late replies dropped; at most 64 handlers.
+
+  ───────────────────────────────────────────────────────────────
   ▓ THE WIRE
   Two dialects run on one bus while the bubble migrates. One character tells
   them apart: v2 begins with a digit, v1 with a letter.
