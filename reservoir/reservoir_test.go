@@ -173,3 +173,42 @@ func TestBadHashIsRejected(t *testing.T) {
 		t.Fatalf("got %s", res.Status)
 	}
 }
+
+func TestEarlyCloseIsUnverified(t *testing.T) {
+	s := newStore(t, 0, 0)
+	srv := httptest.NewServer(Handler(s))
+	defer srv.Close()
+	c := NewClient(srv.URL, nil)
+	m, _ := s.Put(strings.NewReader(strings.Repeat("x", 100000)), "")
+	rc, _, err := c.Get(context.Background(), m.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadFull(rc, make([]byte, 10))
+	if err := rc.Close(); !errors.Is(err, ErrUnverified) {
+		t.Fatalf("early close: %v", err)
+	}
+	rc, _, _ = c.Get(context.Background(), m.Hash)
+	if _, err := io.Copy(io.Discard, rc); err != nil {
+		t.Fatal(err)
+	}
+	if err := rc.Close(); err != nil {
+		t.Fatalf("full read close: %v", err)
+	}
+}
+
+func TestStoreRefusesHandMadeHash(t *testing.T) {
+	s := newStore(t, 0, 0)
+	for _, h := range []Hash{"", "sha256.", "x", "sha256." + Hash(strings.Repeat("../", 22)),
+		Hash("sha256." + strings.Repeat("0A", 32)), Hash("sha256.../../../../etc/passwd" + strings.Repeat("0", 40))} {
+		if _, _, err := s.Get(h); !errors.Is(err, ErrBadHash) {
+			t.Errorf("Get(%q): %v", h, err)
+		}
+		if _, err := s.Stat(h); !errors.Is(err, ErrBadHash) {
+			t.Errorf("Stat(%q): %v", h, err)
+		}
+		if err := s.Pin(h, true); !errors.Is(err, ErrBadHash) {
+			t.Errorf("Pin(%q): %v", h, err)
+		}
+	}
+}

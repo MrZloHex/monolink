@@ -33,6 +33,17 @@ func ParseHash(s string) (Hash, error) {
 
 func (h Hash) hex() string { return string(h)[len(hashPrefix):] }
 
+// ErrBadHash is returned by every Store method given a Hash that ParseHash would refuse.
+var ErrBadHash = errors.New("reservoir: malformed hash")
+
+// check refuses a hand-made Hash before it can name a path.
+func (h Hash) check() error {
+	if _, err := ParseHash(string(h)); err != nil {
+		return ErrBadHash
+	}
+	return nil
+}
+
 // Meta is what the store knows about an object besides its bytes.
 type Meta struct {
 	Hash    Hash      `json:"hash"`
@@ -127,6 +138,9 @@ func (s *Store) Put(r io.Reader, mediaType string) (Meta, error) {
 
 // Get opens the object and metadata; the caller must close the file.
 func (s *Store) Get(h Hash) (*os.File, Meta, error) {
+	if err := h.check(); err != nil {
+		return nil, Meta{}, err
+	}
 	s.mu.Lock()
 	m, err := s.readMeta(h)
 	s.mu.Unlock()
@@ -142,6 +156,9 @@ func (s *Store) Get(h Hash) (*os.File, Meta, error) {
 
 // Stat returns an object's metadata.
 func (s *Store) Stat(h Hash) (Meta, error) {
+	if err := h.check(); err != nil {
+		return Meta{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.readMeta(h)
@@ -149,6 +166,9 @@ func (s *Store) Stat(h Hash) (Meta, error) {
 
 // Pin keeps an object from expiring, or with false lets it expire again.
 func (s *Store) Pin(h Hash, pinned bool) error {
+	if err := h.check(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m, err := s.readMeta(h)
@@ -208,6 +228,9 @@ func (s *Store) each(fn func(Meta) error) error {
 		var m Meta
 		if err := json.Unmarshal(b, &m); err != nil {
 			return fmt.Errorf("reservoir: %s: %w", p, err)
+		}
+		if m.Hash.check() != nil {
+			return fmt.Errorf("reservoir: %s: %w", p, ErrBadHash)
 		}
 		return fn(m)
 	})

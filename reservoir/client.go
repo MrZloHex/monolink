@@ -56,8 +56,10 @@ func (c *Client) Put(ctx context.Context, r io.Reader, mediaType string) (Hash, 
 	return ParseHash(strings.TrimSpace(string(b)))
 }
 
-// Get streams an object; read to EOF and check errors to verify its hash.
-// Closing early does not verify integrity.
+// Get streams an object. Its hash is checked only when the body is read to EOF:
+// the final Read returns ErrCorrupt on a mismatch, and Close returns
+// ErrUnverified if EOF was not reached cleanly. Treat the bytes as the named
+// object only after reading to EOF without error.
 func (c *Client) Get(ctx context.Context, h Hash) (io.ReadCloser, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/o/"+string(h), nil)
 	if err != nil {
@@ -105,20 +107,38 @@ func status(res *http.Response, want int) error {
 	return fmt.Errorf("reservoir: %s: %s", res.Status, strings.TrimSpace(string(b)))
 }
 
+// ErrUnverified is what Close of a download returns when the body was not read
+// to EOF without error: nothing about its integrity is known, so none of it may
+// be trusted as the named object.
+var ErrUnverified = errors.New("reservoir: object closed before its hash was verified")
+
 // verified hashes what passes through and checks it at EOF.
 type verified struct {
 	rc   io.ReadCloser
 	want string
 	sum  hash.Hash
+	done bool // EOF reached and the hash matched
 }
 
 func (v *verified) Read(p []byte) (int, error) {
 	n, err := v.rc.Read(p)
 	v.sum.Write(p[:n])
-	if err == io.EOF && hex.EncodeToString(v.sum.Sum(nil)) != v.want {
-		return n, ErrCorrupt
+	if err == io.EOF {
+		if hex.EncodeToString(v.sum.Sum(nil)) != v.want {
+			return n, ErrCorrupt
+		}
+		v.done = true
 	}
 	return n, err
 }
 
-func (v *verified) Close() error { return v.rc.Close() }
+// Close releases the body. It returns ErrUnverified if the reader did not reach
+// a verified EOF, so a caller that stops early (or ignores Read's error) and
+// checks Close still learns that the bytes were never proven.
+func (v *verified) Close() error {
+	err := v.rc.Close()
+	if !v.done {
+		return ErrUnverified
+	}
+	return err
+}
