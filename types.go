@@ -122,6 +122,10 @@ func (t Type) Check(v string) (string, error) {
 		if len(v) > max {
 			return "", fmt.Errorf("%w: %d bytes, at most %d", ErrValue, len(v), max)
 		}
+		// A field is limited on the wire after escaping, so count that.
+		if el := len(Escape(v)); el > MaxField {
+			return "", fmt.Errorf("%w: %d bytes escaped, at most %d", ErrValue, el, MaxField)
+		}
 		// Reject controls that could execute terminal escape sequences.
 		for i := 0; i < len(v); i++ {
 			if v[i] < 0x20 || v[i] == 0x7f {

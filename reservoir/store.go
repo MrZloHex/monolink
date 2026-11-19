@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,6 +76,13 @@ func Open(dir string, ttl time.Duration, maxSize int64) (*Store, error) {
 			return nil, err
 		}
 	}
+	// Nothing in tmp survives a restart: a crash left it half written.
+	// Open is called once, before any Put, so none of it is in use.
+	if ents, err := os.ReadDir(filepath.Join(dir, "tmp")); err == nil {
+		for _, e := range ents {
+			os.RemoveAll(filepath.Join(dir, "tmp", e.Name()))
+		}
+	}
 	return &Store{dir: dir, ttl: ttl, maxSize: maxSize}, nil
 }
 
@@ -122,6 +130,17 @@ func (s *Store) Put(r io.Reader, mediaType string) (Meta, error) {
 	switch {
 	case err == nil: // already held: keep it, refresh its age
 		m.Created = time.Now().UTC()
+		// A crash in Sweep can remove the data and leave the metadata:
+		// then this upload is the only copy, so it must be written back.
+		if st, serr := os.Stat(p); serr != nil || !st.Mode().IsRegular() || st.Size() != n {
+			if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+				return Meta{}, err
+			}
+			if err := os.Rename(tmp.Name(), p); err != nil {
+				return Meta{}, err
+			}
+			m.Size = n
+		}
 	case errors.Is(err, ErrNotFound):
 		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 			return Meta{}, err
@@ -226,11 +245,15 @@ func (s *Store) each(fn func(Meta) error) error {
 			return err
 		}
 		var m Meta
+		// One bad record must not stop a sweep or a count of the rest.
+		// The path names a hash, never contents.
 		if err := json.Unmarshal(b, &m); err != nil {
-			return fmt.Errorf("reservoir: %s: %w", p, err)
+			log.Printf("reservoir: skipping unreadable metadata %s", p)
+			return nil
 		}
-		if m.Hash.check() != nil {
-			return fmt.Errorf("reservoir: %s: %w", p, ErrBadHash)
+		if m.Hash.check() != nil || filepath.Base(p) != m.Hash.hex()+".json" {
+			log.Printf("reservoir: skipping metadata %s: wrong hash", p)
+			return nil
 		}
 		return fn(m)
 	})

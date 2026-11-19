@@ -2,6 +2,8 @@ package monolink
 
 import (
 	"errors"
+	"math"
+	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -39,7 +41,9 @@ type Property struct {
 	confirm  bool
 	onSet    func(v string) error
 	compute  func() string // for values read at the moment they are asked for
+	announce bool          // a computed value also published on connect and roll call (SPEC §37)
 
+	setMu sync.Mutex // serialises store+publish, so the last stored is the last published
 	mu    sync.Mutex
 	value string
 }
@@ -63,7 +67,17 @@ type Node struct {
 	order    []string
 	acts     map[string]*Action
 	actOrder []string
+
+	faultMu    sync.Mutex // faults, when the count was last published, the trailing publish
+	faults     int64
+	faultSent  time.Time
+	faultTimer *time.Timer
+	faultPub   sync.Mutex // serialises compute+publish, so the last count read is the last published
 }
+
+// faultEvery is the least time between publishes of ERRORS: a node in a
+// failing loop counts every fault but does not flood the bus with them.
+var faultEvery = 5 * time.Second
 
 // NewNode attaches the object model and registers UPTIME and VERSION.
 // Call it before Connect to announce on the first connection.
@@ -81,6 +95,19 @@ func NewNode(c *Client, info NodeInfo) *Node {
 		return time.Since(n.started).Truncate(time.Second).String()
 	})
 	n.Prop("VERSION", Str(0), "software version").Set(info.Version)
+	// SPEC §37. Go has no fixed heap, so "free" is what the runtime holds
+	// idle and has not given back to the system: memory the node can use
+	// again without asking for more. Read when asked, and at each announce.
+	n.Computed("HEAP.FREE", Int(0, math.MaxInt64), "bytes of heap idle and kept by the runtime", func() string {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return strconv.FormatUint(m.HeapIdle-m.HeapReleased, 10)
+	}).announce = true
+	n.Computed("ERRORS", Int(0, math.MaxInt64), "faults this node has counted since it started (Node.Fault)", func() string {
+		n.faultMu.Lock()
+		defer n.faultMu.Unlock()
+		return strconv.FormatInt(n.faults, 10)
+	}).announce = true
 
 	for _, verb := range []string{VerbPing, VerbGet, VerbSet, VerbDo} {
 		c.Handle(verb, n.handle)
@@ -148,6 +175,8 @@ func (p *Property) Set(v string) error {
 			return err
 		}
 	}
+	p.setMu.Lock()
+	defer p.setMu.Unlock()
 	p.mu.Lock()
 	changed := p.value != v
 	p.value = v
@@ -158,12 +187,59 @@ func (p *Property) Set(v string) error {
 	return nil
 }
 
+// Fault counts one fault — a failed save, a refused request, a lost link —
+// and publishes ERRORS, at most once every few seconds: the count is always
+// current, and a burst is followed by one publish of its end. Safe for
+// concurrent use.
+func (n *Node) Fault() {
+	n.faultMu.Lock()
+	n.faults++
+	since := time.Since(n.faultSent)
+	now := since >= faultEvery
+	if now {
+		n.faultSent = time.Now()
+	} else if n.faultTimer == nil {
+		n.faultTimer = time.AfterFunc(faultEvery-since, func() {
+			n.faultMu.Lock()
+			n.faultTimer = nil
+			n.faultSent = time.Now()
+			n.faultMu.Unlock()
+			n.publishFaults()
+		})
+	}
+	n.faultMu.Unlock()
+	if now {
+		n.publishFaults()
+	}
+}
+
+func (n *Node) publishFaults() {
+	n.faultPub.Lock()
+	defer n.faultPub.Unlock()
+	n.publish("ERRORS", n.prop("ERRORS").Get())
+}
+
 func (n *Node) publish(name, v string) {
 	if !n.c.Connected() {
 		return // announced on connect instead
 	}
-	n.c.SendMessage(Message{Version: V2, ID: n.c.NewID(), From: n.c.Address(),
+	err := n.c.SendMessage(Message{Version: V2, ID: n.c.NewID(), From: n.c.Address(),
 		To: All, Verb: VerbPub, Noun: name, Args: []string{v}})
+	if errors.Is(err, ErrFrame) {
+		// never the value: only that this one could not be carried
+		n.c.log.Printf("[%s] PUB %s not sent: %v", n.c.nodeID, name, err)
+	}
+}
+
+// reply answers req; a reply that cannot be framed is answered ERR:INTERNAL
+// instead, so an asker is never left waiting. Delivery errors are the
+// caller's to ignore, as with Request.Reply.
+func (n *Node) reply(req *Request, verb, noun string, args ...string) {
+	err := req.Reply(verb, noun, args...)
+	if errors.Is(err, ErrFrame) {
+		n.c.log.Printf("[%s] %s %s reply not sent: %v", n.c.nodeID, req.Msg.Verb, req.Msg.Noun, err)
+		req.Reply(VerbErr, CodeInternal)
+	}
 }
 
 // Announce registers the node, properties, and actions, then publishes values.
@@ -206,7 +282,7 @@ func (n *Node) Announce() error {
 		}
 	}
 	for _, p := range props {
-		if p.compute == nil {
+		if p.compute == nil || p.announce {
 			n.publish(p.name, p.Get())
 		}
 	}
@@ -232,7 +308,7 @@ func (n *Node) serve(req *Request) bool {
 		if m.To == All {
 			return false
 		}
-		req.Reply(VerbOK, VerbPing) // v2 answers OK, so it correlates like any request
+		n.reply(req, VerbOK, VerbPing) // v2 answers OK, so it correlates like any request
 		return true
 
 	case VerbGet:
@@ -244,7 +320,7 @@ func (n *Node) serve(req *Request) bool {
 		if p == nil || m.To == All {
 			return false
 		}
-		req.Reply(VerbOK, p.name, p.Get())
+		n.reply(req, VerbOK, p.name, p.Get())
 		return true
 
 	case VerbSet:
@@ -253,16 +329,22 @@ func (n *Node) serve(req *Request) bool {
 			return false
 		}
 		if !p.writable {
-			req.Reply(VerbErr, CodeState, p.name+" is read-only")
+			n.reply(req, VerbErr, CodeState, p.name+" is read-only")
 			return true
 		}
 		if len(m.Args) != 1 {
-			req.Reply(VerbErr, CodeArgc, "SET takes one value")
+			n.reply(req, VerbErr, CodeArgc, "SET takes one value")
 			return true
 		}
 		v, err := p.typ.Check(m.Args[0])
 		if err != nil {
-			req.Reply(VerbErr, CodeArg, detail(err.Error()))
+			n.reply(req, VerbErr, CodeArg, detail(err.Error()))
+			return true
+		}
+		// the answer must fit a frame before anything is applied
+		if _, err := (Message{Version: V2, ID: m.ID, From: n.c.nodeID, To: m.From,
+			Verb: VerbOK, Noun: p.name, Args: []string{v}}).Marshal(); err != nil {
+			n.reply(req, VerbErr, CodeArg, "value too large to answer")
 			return true
 		}
 		if p.onSet != nil {
@@ -272,7 +354,7 @@ func (n *Node) serve(req *Request) bool {
 			}
 		}
 		p.Set(v)
-		req.Reply(VerbOK, p.name, v)
+		n.reply(req, VerbOK, p.name, v)
 		return true
 
 	case VerbDo:
@@ -285,17 +367,17 @@ func (n *Node) serve(req *Request) bool {
 		arg := ""
 		if a.arg.Kind != KindNone {
 			if len(m.Args) != 1 {
-				req.Reply(VerbErr, CodeArgc, a.name+" takes one argument")
+				n.reply(req, VerbErr, CodeArgc, a.name+" takes one argument")
 				return true
 			}
 			v, err := a.arg.Check(m.Args[0])
 			if err != nil {
-				req.Reply(VerbErr, CodeArg, detail(err.Error()))
+				n.reply(req, VerbErr, CodeArg, detail(err.Error()))
 				return true
 			}
 			arg = v
 		} else if len(m.Args) != 0 {
-			req.Reply(VerbErr, CodeArgc, a.name+" takes no argument")
+			n.reply(req, VerbErr, CodeArgc, a.name+" takes no argument")
 			return true
 		}
 		out, err := a.run(req, arg)
@@ -303,7 +385,7 @@ func (n *Node) serve(req *Request) bool {
 			replyErr(req, err)
 			return true
 		}
-		req.Reply(VerbOK, a.name, out...)
+		n.reply(req, VerbOK, a.name, out...)
 		return true
 	}
 	return false

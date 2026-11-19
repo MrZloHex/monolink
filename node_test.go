@@ -3,6 +3,7 @@ package monolink
 import (
 	"io"
 	"log"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -247,5 +248,131 @@ func TestTypes(t *testing.T) {
 			got.MaxLen != want.MaxLen || strings.Join(got.Values, ",") != strings.Join(want.Values, ",") {
 			t.Errorf("ParseType(%q, %q) = %+v, %v; want %+v", want.Kind, want.Params(), got, err, want)
 		}
+	}
+}
+
+func TestEscapedLengthIsChecked(t *testing.T) {
+	long := strings.Repeat(":", 100) // 100 raw bytes, 300 escaped
+	if _, err := Str(0).Check(long); err == nil {
+		t.Fatal("Str accepted a value that escapes past MaxField")
+	}
+	if _, err := Str(0).Check(strings.Repeat(":", 85)); err != nil {
+		t.Fatalf("255 escaped bytes refused: %v", err)
+	}
+}
+
+func TestEscapedSetIsAnswered(t *testing.T) {
+	bus := newTestBus(t)
+	c := New("VERTEX", bus.URL, WithDialect(V2), WithReconnect(0), WithLogger(log.New(io.Discard, "", 0)))
+	n := NewNode(c, NodeInfo{Class: ClassNode, Product: "vertex", Version: "1"})
+	n.WritableProp("NOTE", Str(0), "a note", nil)
+	if err := c.Connect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	panel := bus.join(t, "MONOVIEW", WithDialect(V2))
+	bus.waitClients(t, 2)
+	v := strings.Repeat(":", 85) // 255 bytes escaped: the largest that fits
+	r, err := panel.Request(t.Context(), "VERTEX", VerbSet, "NOTE", v)
+	if err != nil || r.Arg(0) != v {
+		t.Fatalf("SET answered %+v, %v", r, err)
+	}
+	waitFrame(t, bus, func(f string) bool { return strings.HasSuffix(f, ":PUB:NOTE:"+Escape(v)) })
+}
+
+func TestUnframeableGetAnswersErr(t *testing.T) {
+	bus := newTestBus(t)
+	c := New("VERTEX", bus.URL, WithDialect(V2), WithReconnect(0), WithLogger(log.New(io.Discard, "", 0)))
+	n := NewNode(c, NodeInfo{Class: ClassNode, Product: "vertex", Version: "1"})
+	n.Computed("BIG", Str(0), "too big", func() string { return strings.Repeat(":", 100) })
+	if err := c.Connect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	panel := bus.join(t, "MONOVIEW", WithDialect(V2))
+	bus.waitClients(t, 2)
+	_, err := panel.Request(t.Context(), "VERTEX", VerbGet, "BIG")
+	if re, ok := err.(*ReplyError); !ok || re.Code != CodeInternal {
+		t.Fatalf("got %v, want ERR:INTERNAL", err)
+	}
+}
+
+func TestConcurrentSetsPublishInStoreOrder(t *testing.T) {
+	bus := newTestBus(t)
+	_, n := lamp(t, bus, nil)
+	p := n.prop("LED.BRIGHT")
+	var wg sync.WaitGroup
+	for i := 1; i <= 50; i++ {
+		wg.Add(1)
+		go func(i int) { defer wg.Done(); p.Set(strconv.Itoa(i)) }(i)
+	}
+	wg.Wait()
+	final := p.Get()
+	waitFrame(t, bus, func(f string) bool { return strings.HasSuffix(f, ":PUB:LED.BRIGHT:"+final) })
+	time.Sleep(100 * time.Millisecond)
+	var last string
+	for _, f := range bus.relayed() {
+		if i := strings.Index(f, ":PUB:LED.BRIGHT:"); i >= 0 {
+			last = f[i+len(":PUB:LED.BRIGHT:"):]
+		}
+	}
+	if last != final {
+		t.Fatalf("last published %s, last stored %s", last, final)
+	}
+}
+
+func TestNodeRegistersHealth(t *testing.T) {
+	bus := newTestBus(t)
+	lamp(t, bus, nil)
+	panel := bus.join(t, "MONOVIEW", WithDialect(V2))
+	bus.waitClients(t, 2)
+	for _, want := range []string{
+		":VERTEX:ALL:REG:PROP:HEAP.FREE:int:",
+		":VERTEX:ALL:REG:PROP:ERRORS:int:",
+		":VERTEX:ALL:PUB:ERRORS:0",
+	} {
+		waitFrame(t, bus, func(f string) bool { return strings.Contains(f, want) })
+	}
+	waitFrame(t, bus, func(f string) bool { return strings.Contains(f, ":VERTEX:ALL:PUB:HEAP.FREE:") })
+	r, err := panel.Request(t.Context(), "VERTEX", VerbGet, "HEAP.FREE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := strconv.ParseUint(r.Arg(0), 10, 64); err != nil || v == 0 {
+		t.Fatalf("HEAP.FREE %q is not a byte count", r.Arg(0))
+	}
+}
+
+func TestFaultsAreCountedAndPublishedAtMostOnceInAWhile(t *testing.T) {
+	old := faultEvery
+	faultEvery = 300 * time.Millisecond
+	t.Cleanup(func() { faultEvery = old })
+	bus := newTestBus(t)
+	_, n := lamp(t, bus, nil)
+	panel := bus.join(t, "MONOVIEW", WithDialect(V2))
+	bus.waitClients(t, 2)
+
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 10; i++ {
+				n.Fault()
+			}
+		}()
+	}
+	wg.Wait()
+	r, err := panel.Request(t.Context(), "VERTEX", VerbGet, "ERRORS")
+	if err != nil || r.Arg(0) != "40" {
+		t.Fatalf("ERRORS is %v, %v; want 40", r.Args, err)
+	}
+	// A burst is one publish now (the first fault) and one for its end, later.
+	if got := count(bus, ":VERTEX:ALL:PUB:ERRORS:") - 1; got > 1 { // minus the one made on connect
+		t.Fatalf("%d publishes in the burst", got)
+	}
+	waitFrame(t, bus, func(f string) bool { return strings.HasSuffix(f, ":VERTEX:ALL:PUB:ERRORS:40") })
+	if got := count(bus, ":VERTEX:ALL:PUB:ERRORS:"); got > 3 {
+		t.Fatalf("%d publishes of ERRORS for one burst", got)
 	}
 }

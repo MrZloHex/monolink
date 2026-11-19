@@ -212,3 +212,56 @@ func TestStoreRefusesHandMadeHash(t *testing.T) {
 		}
 	}
 }
+
+func TestPutRewritesDataLostToHalfSweep(t *testing.T) {
+	s := newStore(t, 0, 0)
+	m, err := s.Put(strings.NewReader("precious"), "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(s.path(m.Hash)) // the crash: data gone, metadata left
+	if _, err := s.Put(strings.NewReader("precious"), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	f, _, err := s.Get(m.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	b, _ := io.ReadAll(f)
+	if string(b) != "precious" {
+		t.Fatalf("data %q after re-put", b)
+	}
+}
+
+func TestCorruptMetadataDoesNotStopSweepOrStats(t *testing.T) {
+	s := newStore(t, time.Hour, 0)
+	a, _ := s.Put(strings.NewReader("old"), "")
+	b, _ := s.Put(strings.NewReader("bad"), "")
+	os.WriteFile(s.path(b.Hash)+".json", []byte("{not json"), 0o600)
+	if n, _, err := s.Stats(); err != nil || n != 1 {
+		t.Fatalf("Stats = %d, %v; want 1, nil", n, err)
+	}
+	n, err := s.Sweep(time.Now().Add(2 * time.Hour))
+	if err != nil || n != 1 {
+		t.Fatalf("Sweep = %d, %v; want 1, nil", n, err)
+	}
+	if _, err := s.Stat(a.Hash); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("old object survived: %v", err)
+	}
+}
+
+func TestOpenClearsStaleTmp(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Open(dir, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	stale := dir + "/tmp/put-123"
+	os.WriteFile(stale, []byte("x"), 0o600)
+	if _, err := Open(dir, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale tmp file kept: %v", err)
+	}
+}
