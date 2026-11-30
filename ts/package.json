@@ -1,0 +1,18 @@
+{
+  "name": "@monolith/monolink",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "monolink 1.0.0 in TypeScript: a binding to core.wasm, the C core compiled to WebAssembly.",
+  "main": "src/index.ts",
+  "files": ["src", "core.wasm"],
+  "scripts": {
+    "test": "vitest run",
+    "check": "tsc --noEmit -p ."
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.2",
+    "typescript": "^5.9.3",
+    "vitest": "^5.0.0"
+  }
+}

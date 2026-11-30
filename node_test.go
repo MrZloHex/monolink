@@ -181,8 +181,8 @@ func TestNodeFallsThroughToLegacyHandlers(t *testing.T) {
 	v2 := bus.join(t, "GOVERNOR", WithDialect(V2))
 	bus.waitClients(t, 3)
 
-	v1.Send("VERTEX", VerbGet, "LAMP", "STATE") // v1 shape: noun LAMP
-	v2.Send("VERTEX", VerbGet, "AGENDA")        // v2, but not a property
+	v1.Send("VERTEX", VerbGet, "LAMP")   // not a property
+	v2.Send("VERTEX", VerbGet, "AGENDA") // not a property either
 	got := map[string]bool{}
 	for range 2 {
 		select {
@@ -251,13 +251,16 @@ func TestTypes(t *testing.T) {
 	}
 }
 
-func TestEscapedLengthIsChecked(t *testing.T) {
-	long := strings.Repeat(":", 100) // 100 raw bytes, 300 escaped
-	if _, err := Str(0).Check(long); err == nil {
-		t.Fatal("Str accepted a value that escapes past MaxField")
+func TestAStrIsNotLimitedTo256(t *testing.T) {
+	// the per-field limit is gone: the frame is the limit, and Str does not apply 256
+	if _, err := Str(0).Check(strings.Repeat(":", 100)); err != nil {
+		t.Fatalf("300 escaped bytes refused: %v", err)
 	}
-	if _, err := Str(0).Check(strings.Repeat(":", 85)); err != nil {
-		t.Fatalf("255 escaped bytes refused: %v", err)
+	if _, err := Str(0).Check(strings.Repeat("x", 4000)); err != nil {
+		t.Fatalf("4000 bytes refused: %v", err)
+	}
+	if _, err := Str(10).Check(strings.Repeat("x", 11)); err == nil {
+		t.Fatal("a declared maximum was not applied")
 	}
 }
 
@@ -272,7 +275,7 @@ func TestEscapedSetIsAnswered(t *testing.T) {
 	t.Cleanup(func() { c.Close() })
 	panel := bus.join(t, "MONOVIEW", WithDialect(V2))
 	bus.waitClients(t, 2)
-	v := strings.Repeat(":", 85) // 255 bytes escaped: the largest that fits
+	v := strings.Repeat(":", 300) // 900 bytes escaped, past the old 256
 	r, err := panel.Request(t.Context(), "VERTEX", VerbSet, "NOTE", v)
 	if err != nil || r.Arg(0) != v {
 		t.Fatalf("SET answered %+v, %v", r, err)
@@ -284,7 +287,7 @@ func TestUnframeableGetAnswersErr(t *testing.T) {
 	bus := newTestBus(t)
 	c := New("VERTEX", bus.URL, WithDialect(V2), WithReconnect(0), WithLogger(log.New(io.Discard, "", 0)))
 	n := NewNode(c, NodeInfo{Class: ClassNode, Product: "vertex", Version: "1"})
-	n.Computed("BIG", Str(0), "too big", func() string { return strings.Repeat(":", 100) })
+	n.Computed("BIG", Str(0), "too big", func() string { return strings.Repeat(":", 2000) }) // 6000 escaped
 	if err := c.Connect(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -292,8 +295,8 @@ func TestUnframeableGetAnswersErr(t *testing.T) {
 	panel := bus.join(t, "MONOVIEW", WithDialect(V2))
 	bus.waitClients(t, 2)
 	_, err := panel.Request(t.Context(), "VERTEX", VerbGet, "BIG")
-	if re, ok := err.(*ReplyError); !ok || re.Code != CodeInternal {
-		t.Fatalf("got %v, want ERR:INTERNAL", err)
+	if re, ok := err.(*ReplyError); !ok || re.Code != CodeMem {
+		t.Fatalf("got %v, want ERR:MEM", err)
 	}
 }
 

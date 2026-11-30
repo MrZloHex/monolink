@@ -1,0 +1,5 @@
+# monolink's core for the boards. No dependency beyond ESP-IDF itself, so the
+# component manager has nothing to fetch.
+version: "1.0.0"
+description: "monolink 1.0.0 wire core: frames, escapes, records, streams, request table, types, REG (freestanding C11, no malloc)"
+url: "https://github.com/MrZloHex/monolink"

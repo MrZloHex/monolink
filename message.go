@@ -1,165 +1,52 @@
+//go:build cgo
+
 package monolink
 
-import (
-	"errors"
-	"fmt"
-	"strings"
-)
-
-// Wire formats (SPEC Part III):
-// v1: TO:VERB:NOUN[:ARG...]:FROM
-// v2: 2:ID:FROM:TO:VERB:NOUN[:ARG...]
+// Sep separates the fields of a frame.
 const Sep = ":"
 
-// Dialects.
+// Dialects. Only V2 exists on the wire (SPEC section 9): V1 survives as a
+// name so old code compiles, and anything that asks for it is refused.
 const (
+	// Deprecated: v1 is removed. A Message or option naming it is an error.
 	V1 = 1
 	V2 = 2
 )
 
-// Message is a decoded frame; Args contain unescaped values.
+// Message is a decoded frame: 2:ID:FROM:TO:VERB:NOUN[:ARG...]. Args hold
+// unescaped values, which may be any bytes.
 type Message struct {
-	Version int    // V1 or V2; zero marshals as V1
-	ID      string // v2 only: correlates a reply to its request
+	Version int    // V2; zero means V2, V1 is refused
+	ID      string // correlates a reply to its request
 	From    string
 	To      string
 	Verb    string
 	Noun    string
 	Args    []string
 	Raw     string // the frame as received; empty for outgoing messages
+
+	// Parts is set on the answer to a Request that arrived as a stream
+	// (MORE...END): the number of MORE frames assembled into Args. Zero for
+	// an ordinary one-frame message. Args of an assembled answer may number
+	// more than MaxArgs; such a Message is not itself a frame.
+	Parts int
 }
 
-// ErrFrame reports a frame outside the grammar.
-var ErrFrame = errors.New("monolink: bad frame")
+// Parse decodes one v2 frame at the full frame limit. It does not trim: a
+// trailing newline belongs to the last argument, and is the transport's to
+// strip.
+func Parse(raw string) (Message, error) { return ParseWith(raw, ParseOptions{}) }
 
-func frameErr(format string, a ...any) error {
-	return fmt.Errorf("%w: %s", ErrFrame, fmt.Sprintf(format, a...))
+// ParseWith decodes one frame under a frame limit and line mode of the caller's.
+func ParseWith(raw string, o ParseOptions) (Message, error) {
+	return decodeBytes([]byte(raw), o)
 }
 
-// Parse decodes one frame of either dialect.
-func Parse(raw string) (Message, error) {
-	if raw == "" {
-		return Message{}, frameErr("empty")
-	}
-	if raw[0] >= '0' && raw[0] <= '9' {
-		return parseV2(raw)
-	}
-	return parseV1(raw)
-}
+// Marshal encodes the frame at the full frame limit.
+func (m Message) Marshal() (string, error) { return encode(m, ParseOptions{}) }
 
-func parseV1(raw string) (Message, error) {
-	p := strings.Split(raw, Sep)
-	if len(p) < 4 {
-		return Message{}, frameErr("v1 needs TO:VERB:NOUN:FROM, got %q", raw)
-	}
-	return Message{
-		Version: V1,
-		To:      p[0],
-		Verb:    p[1],
-		Noun:    p[2],
-		Args:    p[3 : len(p)-1],
-		From:    p[len(p)-1],
-		Raw:     raw,
-	}, nil
-}
-
-func parseV2(raw string) (Message, error) {
-	if len(raw) > MaxFrame {
-		return Message{}, frameErr("frame of %d bytes exceeds %d", len(raw), MaxFrame)
-	}
-	p := strings.Split(raw, Sep)
-	if p[0] != "2" {
-		return Message{}, frameErr("unknown version %q", p[0])
-	}
-	if len(p) < 6 {
-		return Message{}, frameErr("v2 header is VERSION:ID:FROM:TO:VERB:NOUN")
-	}
-	if len(p)-6 > MaxArgs {
-		return Message{}, frameErr("%d arguments, at most %d", len(p)-6, MaxArgs)
-	}
-	for i, f := range p {
-		if len(f) > MaxField {
-			return Message{}, frameErr("field %d is %d bytes, at most %d", i, len(f), MaxField)
-		}
-	}
-	dec := make([]string, len(p))
-	for i, f := range p {
-		v, err := Unescape(f)
-		if err != nil {
-			return Message{}, frameErr("field %d: %v", i, err)
-		}
-		dec[i] = v
-	}
-	m := Message{
-		Version: V2,
-		ID:      dec[1],
-		From:    dec[2],
-		To:      dec[3],
-		Verb:    dec[4],
-		Noun:    dec[5],
-		Args:    dec[6:],
-		Raw:     raw,
-	}
-	if err := m.validateV2(); err != nil {
-		return Message{}, err
-	}
-	return m, nil
-}
-
-func (m Message) validateV2() error {
-	if !validID(m.ID) {
-		return frameErr("id %q is not 1..%d of [0-9a-z]", m.ID, MaxID)
-	}
-	if _, err := ParseAddress(m.From); err != nil {
-		return frameErr("from %q: %v", m.From, err)
-	}
-	if _, err := ParseAddress(m.To); err != nil {
-		return frameErr("to %q: %v", m.To, err)
-	}
-	if !validVerb(m.Verb) {
-		return frameErr("verb %q is not upper case letters", m.Verb)
-	}
-	if !validNoun(m.Noun) {
-		return frameErr("noun %q", m.Noun)
-	}
-	if len(m.Args) > MaxArgs {
-		return frameErr("%d arguments, at most %d", len(m.Args), MaxArgs)
-	}
-	return nil
-}
-
-// Marshal encodes the frame, rejecting colons in v1 fields.
-func (m Message) Marshal() (string, error) {
-	if m.Version == V2 {
-		if err := m.validateV2(); err != nil {
-			return "", err
-		}
-		f := make([]string, 0, 6+len(m.Args))
-		f = append(f, "2", m.ID, m.From, m.To, m.Verb, m.Noun)
-		for _, a := range m.Args {
-			f = append(f, a)
-		}
-		for i := range f {
-			f[i] = Escape(f[i])
-			if len(f[i]) > MaxField {
-				return "", frameErr("field %d is %d bytes escaped, at most %d", i, len(f[i]), MaxField)
-			}
-		}
-		out := strings.Join(f, Sep)
-		if len(out) > MaxFrame {
-			return "", frameErr("frame of %d bytes exceeds %d", len(out), MaxFrame)
-		}
-		return out, nil
-	}
-	fields := append([]string{m.To, m.Verb, m.Noun}, m.Args...)
-	fields = append(fields, m.From)
-	for _, f := range fields {
-		if strings.Contains(f, Sep) {
-			return "", frameErr("v1 cannot carry %q: it has no escaping", f)
-		}
-	}
-	return strings.Join(fields, Sep), nil
-}
+// MarshalWith encodes the frame under a frame limit and line mode of the caller's.
+func (m Message) MarshalWith(o ParseOptions) (string, error) { return encode(m, o) }
 
 // String returns the wire form, falling back to Raw on encoding errors.
 func (m Message) String() string {
@@ -169,53 +56,10 @@ func (m Message) String() string {
 	return m.Raw
 }
 
-// Encode builds a v1 frame. Kept for code written against monolink v0.1.
-func Encode(to, verb, noun, from string, args ...string) string {
-	return strings.Join(append(append([]string{to, verb, noun}, args...), from), Sep)
-}
-
 // Arg returns argument i, or "" if there are fewer.
 func (m Message) Arg(i int) string {
 	if i < 0 || i >= len(m.Args) {
 		return ""
 	}
 	return m.Args[i]
-}
-
-func validID(s string) bool {
-	if len(s) < 1 || len(s) > MaxID {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if !lowerByte(s[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-func validVerb(s string) bool {
-	if len(s) < 1 || len(s) > 15 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < 'A' || s[i] > 'Z' {
-			return false
-		}
-	}
-	return true
-}
-
-// validNoun: 1..63 of [A-Za-z0-9_.-]; nouns are namespaced, LAMP.STATE.
-func validNoun(s string) bool {
-	if len(s) < 1 || len(s) > MaxAddress {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-') {
-			return false
-		}
-	}
-	return true
 }

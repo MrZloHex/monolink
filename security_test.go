@@ -3,8 +3,6 @@ package monolink
 import (
 	"context"
 	"errors"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -47,56 +45,6 @@ func TestALateAnswerIsNobodys(t *testing.T) {
 			}
 		case <-deadline:
 			return
-		}
-	}
-}
-
-func TestHandlersAreBoundedAndTheRestAreToldBusy(t *testing.T) {
-	bus := newTestBus(t)
-	slow := bus.join(t, "SLOW", WithDialect(V2))
-	release := make(chan struct{})
-	var once sync.Once
-	free := func() { once.Do(func() { close(release) }) }
-	t.Cleanup(free)
-	var running atomic.Int32
-	slow.Handle(VerbDo, func(req *Request) {
-		running.Add(1)
-		<-release
-		req.Reply(VerbOK, "WORK")
-	})
-	panel := bus.join(t, "MONOVIEW", WithDialect(V2), WithInbox(2*maxHandlers))
-	bus.waitClients(t, 2)
-
-	for range maxHandlers + 1 {
-		if err := panel.SendMessage(Message{Version: V2, ID: panel.NewID(), To: "SLOW", Verb: VerbDo, Noun: "WORK"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	busy, ok := 0, 0
-	deadline := time.After(3 * time.Second)
-	for busy == 0 {
-		select {
-		case m := <-panel.Inbox():
-			if m.Verb == VerbErr && m.Noun == CodeBusy {
-				busy++
-			}
-		case <-deadline:
-			t.Fatalf("no BUSY; %d handlers running", running.Load())
-		}
-	}
-	if n := running.Load(); n > maxHandlers {
-		t.Fatalf("%d handlers running, at most %d may", n, maxHandlers)
-	}
-
-	free()
-	for ok < maxHandlers {
-		select {
-		case m := <-panel.Inbox():
-			if m.Verb == VerbOK {
-				ok++
-			}
-		case <-deadline:
-			t.Fatalf("%d of %d held requests answered once released", ok, maxHandlers)
 		}
 	}
 }

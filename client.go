@@ -1,3 +1,5 @@
+//go:build cgo
+
 package monolink
 
 import (
@@ -7,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,8 +21,14 @@ import (
 // HandlerFunc processes an incoming message. Use req.Reply to respond via the hub.
 type HandlerFunc func(req *Request)
 
-// maxHandlers bounds concurrent request execution.
-const maxHandlers = 64
+const (
+	// maxHandlers bounds the handlers running at once: one per sender with
+	// work, since a sender's frames are handled in order.
+	maxHandlers = 64
+	// maxQueued is how many frames of one sender wait behind the one being
+	// handled; past it a request is answered ERR:BUSY and the rest dropped.
+	maxQueued = 32
+)
 
 type Option func(*Client)
 
@@ -45,9 +54,34 @@ func WithOnConnect(fn func(*Client)) Option {
 	return func(c *Client) { c.onConnect = fn }
 }
 
-// WithDialect selects outgoing V1 (default) or V2; replies echo the request dialect.
+// WithDialect is kept so that code written for the two dialects compiles.
+//
+// Deprecated: there is one dialect, v2. WithDialect(V2) does nothing;
+// WithDialect(V1) makes the client refuse to Connect, with ErrV1Removed.
 func WithDialect(v int) Option {
-	return func(c *Client) { c.dialect = v }
+	return func(c *Client) {
+		if v != V2 && v != 0 {
+			c.optErr = ErrV1Removed
+		}
+	}
+}
+
+// WithWindow sets how many requests the client keeps in flight (default
+// DefaultWindow, 16). One more is refused at once with ERR:BUSY (ErrWindowFull).
+func WithWindow(n int) Option {
+	return func(c *Client) { c.window = n }
+}
+
+// WithRequestTimeout sets how long a Request waits for each frame of an answer
+// when its context has no earlier deadline (default one minute).
+func WithRequestTimeout(d time.Duration) Option {
+	return func(c *Client) { c.requestTimeout = d }
+}
+
+// WithMaxFrame sets the longest frame this client accepts, as declared in
+// REG:NODE (MinFrameDecl..MaxFrame; default MaxFrame). NewNode sets it from NodeInfo.
+func WithMaxFrame(n int) Option {
+	return func(c *Client) { c.setMaxFrame(n) }
 }
 
 // WithInbox enables a buffered inbox; full buffers drop incoming messages.
@@ -56,6 +90,14 @@ func WithInbox(size int) Option {
 }
 
 // Client manages the hub WebSocket, reconnection, and message dispatch.
+//
+// Incoming frames are handled in the order they arrive from each sender: a
+// sender's frames go through one handler at a time, different senders'
+// concurrently (at most maxHandlers at once). A handler that blocks holds
+// that sender's later frames behind it, and two nodes whose handlers each
+// Request the other wait out their timeouts. Answers to this client's own
+// requests are matched on the read loop, never by a handler, so a handler may
+// make Requests freely.
 type Client struct {
 	nodeID string
 	url    string
@@ -67,29 +109,37 @@ type Client struct {
 	pingEvery         time.Duration // how often the hub is pinged
 	readWait          time.Duration // how long the hub may be silent, pongs included
 	writeWait         time.Duration // how long one frame may take to go out
+	requestTimeout    time.Duration // how long a request waits for a frame of its answer
+	window            int
 	log               *log.Logger
 	onConnect         func(*Client)
+
+	optErr  error // an option that cannot be honoured, reported by Connect
+	initErr error
 
 	conn   *websocket.Conn
 	connMu sync.Mutex
 
 	handlers  map[string]HandlerFunc
 	handlerMu sync.RWMutex
-	slots     chan struct{} // one per handler running; when full, a request is told BUSY
+
+	queues   map[string]*senderQueue // senders with a handler running or waiting
+	queuesMu sync.Mutex
 
 	inbox chan Message
 
-	dialect int
+	maxFrame atomic.Int32 // the longest frame accepted
+	peers    peerLimits
+
 	actor   string // the person signed in at this panel, if any
 	actorMu sync.RWMutex
 
 	hooks   []func(*Client) // run after every connect, after onConnect
 	hooksMu sync.Mutex
 
-	pending   map[string]*waiter   // outstanding Requests, by id
-	late      map[string]time.Time // Requests given up on, by id: when
-	pendingMu sync.Mutex
-	idSeq     atomic.Uint64
+	tab         *reqTable
+	janitorOnce sync.Once
+	idSeq       atomic.Uint64
 
 	done      chan struct{}
 	wg        sync.WaitGroup
@@ -107,17 +157,29 @@ func New(nodeID, url string, opts ...Option) *Client {
 		pingEvery:         30 * time.Second,
 		readWait:          75 * time.Second,
 		writeWait:         10 * time.Second,
+		requestTimeout:    time.Minute,
+		window:            DefaultWindow,
 		log:               log.Default(),
 		handlers:          make(map[string]HandlerFunc),
-		slots:             make(chan struct{}, maxHandlers),
+		queues:            make(map[string]*senderQueue),
 		done:              make(chan struct{}),
-		dialect:           V1,
-		pending:           make(map[string]*waiter),
-		late:              make(map[string]time.Time),
 	}
+	c.maxFrame.Store(MaxFrame)
 	c.idSeq.Store(seedID())
 	for _, o := range opts {
 		o(c)
+	}
+	c.initErr = c.optErr
+	if c.initErr == nil {
+		if tab, err := newReqTable(c.nodeID, c.window); err != nil {
+			c.initErr = fmt.Errorf("monolink: node %q: %w", c.nodeID, err)
+		} else {
+			c.tab = tab
+			// Backstop: the table's C memory is freed when a Client that was
+			// never Closed is collected. The table does not refer back to the
+			// Client (the janitor holds the table alone), so this can happen.
+			runtime.AddCleanup(c, (*reqTable).close, tab)
+		}
 	}
 	return c
 }
@@ -133,6 +195,21 @@ func (c *Client) Connected() bool {
 
 func (c *Client) Inbox() <-chan Message { return c.inbox }
 
+// RequestStats counts the request table's work: requests in flight, what it
+// remembers to drop, and what it had to forget early or void.
+func (c *Client) RequestStats() RequestStats {
+	if c.tab == nil {
+		return RequestStats{}
+	}
+	return c.tab.stats()
+}
+
+func (c *Client) setMaxFrame(n int) {
+	if n >= MinFrameDecl && n <= MaxFrame {
+		c.maxFrame.Store(int32(n))
+	}
+}
+
 // Handle registers a handler for incoming VERB. Use "*" for catch-all.
 func (c *Client) Handle(verb string, fn HandlerFunc) {
 	c.handlerMu.Lock()
@@ -142,6 +219,9 @@ func (c *Client) Handle(verb string, fn HandlerFunc) {
 
 // Connect dials the hub and starts the read loop. Returns after the first successful handshake or ctx cancel.
 func (c *Client) Connect(ctx context.Context) error {
+	if c.initErr != nil {
+		return c.initErr
+	}
 	if err := c.dial(ctx); err != nil {
 		return fmt.Errorf("initial connection: %w", err)
 	}
@@ -165,25 +245,30 @@ func (c *Client) Close() error {
 		if c.inbox != nil {
 			close(c.inbox)
 		}
+		if c.tab != nil {
+			c.tab.close()
+		}
 	})
 	return c.closeErr
 }
 
-// Send uses the configured dialect: raw field joining in V1, escaping in V2.
+// Send sends a message of this node (or its actor) to `to`, under a fresh id.
 func (c *Client) Send(to, verb, noun string, args ...string) error {
-	if c.dialect != V2 {
-		return c.writeRaw(Encode(to, verb, noun, c.nodeID, args...))
-	}
 	return c.SendMessage(Message{Version: V2, ID: c.NewID(), From: c.Address(),
 		To: to, Verb: verb, Noun: noun, Args: args})
 }
 
-// SendMessage validates and sends m in its dialect; From defaults to this node.
+// SendMessage validates and sends m; From defaults to this node. A frame is
+// held to the receiver's declared limit when it is known (see SetPeerMaxFrame),
+// else to MaxFrame, and is never truncated: one over the limit is an error.
 func (c *Client) SendMessage(m Message) error {
+	if c.initErr != nil {
+		return c.initErr
+	}
 	if m.From == "" {
 		m.From = c.nodeID
 	}
-	wire, err := m.Marshal()
+	wire, err := m.MarshalWith(ParseOptions{MaxFrame: c.limitFor(m.To)})
 	if err != nil {
 		return err
 	}
@@ -351,19 +436,7 @@ func (c *Client) readLoop() {
 			}
 			continue
 		}
-
-		raw := strings.TrimSpace(string(data))
-		if raw == "" {
-			continue
-		}
-
-		msg, err := Parse(raw)
-		if err != nil {
-			c.log.Printf("[%s] %v", c.nodeID, err)
-			continue
-		}
-
-		c.dispatch(msg)
+		c.handleFrame(data)
 	}
 }
 
@@ -392,11 +465,64 @@ func (c *Client) tryReconnect() bool {
 	}
 }
 
-func (c *Client) dispatch(msg Message) {
-	// Deliver pending replies before inbox or handler dispatch.
-	if c.deliverReply(msg) {
+func isReplyVerb(v string) bool {
+	return v == VerbOK || v == VerbErr || v == VerbMore || v == VerbEnd
+}
+
+// handleFrame takes one frame off the wire, on the read loop: parse it with
+// the core, give a reply to the request waiting for it, or pass the rest on.
+func (c *Client) handleFrame(data []byte) {
+	if len(data) == 0 {
 		return
 	}
+	msg, err := decodeBytes(data, ParseOptions{MaxFrame: int(c.maxFrame.Load())})
+	if err != nil {
+		// never the frame: it may hold credentials
+		c.log.Printf("[%s] frame refused: %s", c.nodeID, StatusOf(err))
+		return
+	}
+	if isReplyVerb(msg.Verb) && c.tab != nil {
+		r := c.tab.feed(data)
+		switch r.kind {
+		case matchStray:
+			c.log.Printf("[%s] %s from %s names a request sent to another node: dropped", c.nodeID, msg.Verb, msg.From)
+			return
+		case matchSuppress:
+			return // the answer to a request given up on, or already answered: nobody's
+		case matchProgress:
+			if r.w != nil {
+				r.w.deliver(replyEvent{kind: evPart, msg: msg})
+			}
+			return
+		case matchDone:
+			if r.w != nil {
+				k := evSingle
+				switch r.event {
+				case seEnd:
+					k = evEnd
+				case seError:
+					k = evErr
+				}
+				r.w.deliver(replyEvent{kind: k, msg: msg})
+			}
+			return
+		case matchVoid:
+			if r.w != nil {
+				r.w.deliver(replyEvent{kind: evVoid, msg: msg, vio: r.vio})
+			}
+			return
+		}
+		// matchNone: a reply to nothing this client asked. It is not for the
+		// table; a relay (portal) or an inbox consumer may own it.
+	}
+	if msg.Verb == VerbReg && msg.Noun == "NODE" {
+		c.learnLimit(msg, data)
+	}
+	c.dispatch(msg)
+}
+
+// dispatch hands a message to the inbox and to its handler.
+func (c *Client) dispatch(msg Message) {
 	if c.inbox != nil {
 		select {
 		case c.inbox <- msg:
@@ -418,13 +544,7 @@ func (c *Client) dispatch(msg Message) {
 	if !ok {
 		return
 	}
-	select {
-	case c.slots <- struct{}{}:
-		go func() {
-			defer func() { <-c.slots }()
-			fn(&Request{Msg: msg, client: c})
-		}()
-	default:
+	if !c.enqueue(msg, fn) {
 		c.overloaded(msg)
 	}
 }
@@ -432,12 +552,42 @@ func (c *Client) dispatch(msg Message) {
 // overloaded replies BUSY to requests and drops other messages.
 func (c *Client) overloaded(msg Message) {
 	switch msg.Verb {
-	case VerbOK, VerbErr, VerbPong, VerbPub, VerbReg, VerbFire:
+	case VerbOK, VerbErr, VerbMore, VerbEnd, VerbPong, VerbPub, VerbReg, VerbFire:
 	default:
-		if msg.Version == V2 && nodeOf(msg.To) == c.nodeID {
+		if nodeOf(msg.To) == c.nodeID {
 			(&Request{Msg: msg, client: c}).Reply(VerbErr, CodeBusy, "too many requests at once")
 			return
 		}
 	}
 	c.log.Printf("[%s] every handler busy, dropping %s %s from %s", c.nodeID, msg.Verb, msg.Noun, msg.From)
+}
+
+// startJanitor starts the one goroutine that times requests out. It runs from
+// the first request until Close.
+func (c *Client) startJanitor() {
+	c.janitorOnce.Do(func() { go janitor(c.tab) })
+}
+
+// janitor holds the table alone, never the Client, so that an abandoned
+// Client can be collected (and its table freed) while it runs; it ends when
+// the table closes.
+func janitor(tab *reqTable) {
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	for {
+		d, ok := tab.untilNext()
+		if !ok {
+			d = time.Hour // nothing waits: sleep until a request wakes us
+		}
+		timer.Reset(d)
+		select {
+		case <-tab.quit:
+			return
+		case <-tab.wake:
+		case <-timer.C:
+		}
+		for _, w := range tab.expire() {
+			w.deliver(replyEvent{kind: evTimeout})
+		}
+	}
 }

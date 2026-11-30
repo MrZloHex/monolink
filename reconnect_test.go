@@ -36,7 +36,7 @@ func TestACleanCloseIsDialledAgain(t *testing.T) {
 	waitFor(t, "a second connection", func() bool { return b.conns() >= 2 })
 	waitFor(t, "a frame through it", func() bool {
 		c.Send("ALL", "PING", "PING") // until the new connection is up
-		return slices.ContainsFunc(b.relayed(), func(f string) bool { return strings.HasPrefix(f, "ALL:PING") })
+		return slices.ContainsFunc(b.relayed(), func(f string) bool { return strings.Contains(f, ":ALL:PING:") })
 	})
 }
 

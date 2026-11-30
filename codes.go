@@ -1,3 +1,5 @@
+//go:build cgo
+
 package monolink
 
 // Verbs. SPEC.txt Appendix A.
@@ -15,6 +17,8 @@ const (
 	VerbAuth = "AUTH"
 	VerbNew  = "NEW"
 	VerbStop = "STOP"
+	VerbMore = "MORE" // a part of a streamed reply (SPEC section 12)
+	VerbEnd  = "END"  // the end of one
 )
 
 // Error codes used as ERR reply nouns (SPEC §13).

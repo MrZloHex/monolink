@@ -1,44 +1,25 @@
 package monolink
 
-import (
-	"errors"
-	"strings"
-)
+/*
+#include "bridge.h"
+*/
+import "C"
 
-// Address is [bubble/]NODE[.actor]; ALL broadcasts (SPEC §11).
+// Address is [bubble/]NODE[.actor]; ALL broadcasts (SPEC section 11).
 type Address struct {
 	Bubble string // lower case, empty for this bubble
 	Node   string // upper case
 	Actor  string // lower case, empty when the node acts for itself
 }
 
-// ErrAddress reports an address outside the grammar.
-var ErrAddress = errors.New("monolink: bad address")
-
-// ParseAddress validates and splits an address.
+// ParseAddress validates and splits an address by the core's grammar.
 func ParseAddress(s string) (Address, error) {
-	if s == "" || len(s) > MaxAddress {
-		return Address{}, ErrAddress
+	var a C.ml_address
+	if st := C.ml_address_parse(sptr(s), C.size_t(len(s)), &a); st != C.ML_OK {
+		return Address{}, coreErr(ErrAddress, st, "")
 	}
-	var a Address
-	rest := s
-	if i := strings.IndexByte(rest, '/'); i >= 0 {
-		a.Bubble, rest = rest[:i], rest[i+1:]
-		if !isName(a.Bubble, lowerByte) {
-			return Address{}, ErrAddress
-		}
-	}
-	if i := strings.IndexByte(rest, '.'); i >= 0 {
-		a.Actor, rest = rest[i+1:], rest[:i]
-		if !isName(a.Actor, lowerByte) {
-			return Address{}, ErrAddress
-		}
-	}
-	a.Node = rest
-	if len(a.Node) > MaxNode || !isNode(a.Node) {
-		return Address{}, ErrAddress
-	}
-	return a, nil
+	span := func(p C.ml_span) string { return s[p.off : p.off+p.len] }
+	return Address{Bubble: span(a.bubble), Node: span(a.node), Actor: span(a.actor)}, nil
 }
 
 // String renders the address in its wire form.
@@ -59,32 +40,11 @@ func (a Address) WithActor(actor string) Address {
 	return a
 }
 
-// isNode: [A-Z][A-Z0-9_]*
-func isNode(s string) bool {
-	if s == "" || s[0] < 'A' || s[0] > 'Z' {
-		return false
+// nodeOf strips bubble and actor from an address: dom/MONOVIEW.mzh -> MONOVIEW.
+// For an address the core refused it returns the input unchanged.
+func nodeOf(addr string) string {
+	if a, err := ParseAddress(addr); err == nil {
+		return a.Node
 	}
-	for i := 1; i < len(s); i++ {
-		c := s[i]
-		if !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') {
-			return false
-		}
-	}
-	return true
+	return addr
 }
-
-// isName: [a-z0-9][a-z0-9_-]*  (bubbles and actors)
-func isName(s string, first func(byte) bool) bool {
-	if s == "" || !first(s[0]) {
-		return false
-	}
-	for i := 1; i < len(s); i++ {
-		c := s[i]
-		if !(lowerByte(c) || c == '_' || c == '-') {
-			return false
-		}
-	}
-	return true
-}
-
-func lowerByte(c byte) bool { return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' }

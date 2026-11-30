@@ -1,0 +1,6 @@
+# What the MONOLITH boards share: WiFi, the mTLS WebSocket to the hub and its
+# pump, certificate renewal, signed updates with rollback, the platform's
+# properties. No dependency beyond ESP-IDF and the monolink component.
+version: "1.0.0"
+description: "monolith_platform: WiFi, hub connection, certificates, OTA and the common properties of a MONOLITH board"
+url: "https://github.com/MrZloHex/monolink"

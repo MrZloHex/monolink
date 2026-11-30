@@ -1,3 +1,5 @@
+//go:build cgo
+
 package monolink
 
 import (
@@ -88,6 +90,7 @@ func NewNode(c *Client, info NodeInfo) *Node {
 			info.MaxFrame = MaxFrameLeaf
 		}
 	}
+	c.setMaxFrame(info.MaxFrame)
 	n := &Node{c: c, info: info, started: time.Now(),
 		props: map[string]*Property{}, acts: map[string]*Action{}}
 
@@ -231,11 +234,28 @@ func (n *Node) publish(name, v string) {
 	}
 }
 
-// reply answers req; a reply that cannot be framed is answered ERR:INTERNAL
-// instead, so an asker is never left waiting. Delivery errors are the
-// caller's to ignore, as with Request.Reply.
+// reply answers req; a reply that cannot be framed is answered ERR:MEM
+// (too big for a frame, or a stream) or ERR:INTERNAL instead, so an asker is
+// never left waiting. Delivery errors are the caller's to ignore, as with
+// Request.Reply.
 func (n *Node) reply(req *Request, verb, noun string, args ...string) {
-	err := req.Reply(verb, noun, args...)
+	n.answer(req, req.Reply(verb, noun, args...))
+}
+
+// replyOK answers OK with args, as a stream when they do not fit one frame.
+func (n *Node) replyOK(req *Request, noun string, args ...string) {
+	n.answer(req, req.ReplyStream(noun, args...))
+}
+
+func (n *Node) answer(req *Request, err error) {
+	if err == nil {
+		return
+	}
+	if tooBig(err) || StatusOf(err) == "E_TOO_LONG" {
+		n.c.log.Printf("[%s] %s %s reply too big: %v", n.c.nodeID, req.Msg.Verb, req.Msg.Noun, err)
+		req.Reply(VerbErr, CodeMem)
+		return
+	}
 	if errors.Is(err, ErrFrame) {
 		n.c.log.Printf("[%s] %s %s reply not sent: %v", n.c.nodeID, req.Msg.Verb, req.Msg.Noun, err)
 		req.Reply(VerbErr, CodeInternal)
@@ -292,7 +312,7 @@ func (n *Node) Announce() error {
 // handle serves owned v2 commands; others reach the catch-all handler.
 func (n *Node) handle(req *Request) {
 	m := req.Msg
-	mine := m.Version == V2 && (nodeOf(m.To) == n.c.nodeID || m.To == All)
+	mine := nodeOf(m.To) == n.c.nodeID || m.To == All
 	if !mine || !n.serve(req) {
 		if fn := n.c.catchAll(); fn != nil {
 			fn(req)
@@ -343,7 +363,7 @@ func (n *Node) serve(req *Request) bool {
 		}
 		// the answer must fit a frame before anything is applied
 		if _, err := (Message{Version: V2, ID: m.ID, From: n.c.nodeID, To: m.From,
-			Verb: VerbOK, Noun: p.name, Args: []string{v}}).Marshal(); err != nil {
+			Verb: VerbOK, Noun: p.name, Args: []string{v}}).MarshalWith(ParseOptions{MaxFrame: n.c.limitFor(m.From)}); err != nil {
 			n.reply(req, VerbErr, CodeArg, "value too large to answer")
 			return true
 		}
@@ -385,7 +405,7 @@ func (n *Node) serve(req *Request) bool {
 			replyErr(req, err)
 			return true
 		}
-		n.reply(req, VerbOK, a.name, out...)
+		n.replyOK(req, a.name, out...)
 		return true
 	}
 	return false
@@ -408,9 +428,13 @@ func replyErr(req *Request, err error) {
 	req.Reply(VerbErr, CodeInternal)
 }
 
-// detail truncates at a UTF-8 boundary, allowing for 3x escape expansion.
+// maxDetail is the longest ERR detail this node writes: free text for a log,
+// short enough that every escape of it fits any frame.
+const maxDetail = 85
+
+// detail truncates at a UTF-8 boundary.
 func detail(s string) string {
-	const max = MaxField / 3
+	const max = maxDetail
 	if len(s) <= max {
 		return s
 	}

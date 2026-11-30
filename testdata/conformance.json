@@ -1,6 +1,6 @@
 {
-  "about": "monolink conformance table. Every implementation of the wire -- Go, C, TypeScript -- must pass every case. Add a case before changing a codec, never after.",
-  "format": 1,
+  "about": "monolink conformance table, format 2 (monolink 1.0.0). Every implementation of the wire -- Go, C, TypeScript -- must pass every case. Add a case before changing a codec, never after. v1 is removed: a frame that does not start with '2:' is rejected. Arguments have no per-field limit; the frame (4096 B, leaf 512 B) is the limit. Optional case fields: 'error' (the C core's status name, E_*), 'max_frame', 'line' (ML_F_LINE), 'lenient'. Generated cases (parse_gen, encode_gen) build a wire as head + fill*n + tail.",
+  "format": 2,
   "escape": [
     {
       "text": "plain",
@@ -231,7 +231,8 @@
       "name": "v2 free text with colons and a percent",
       "wire": "2:m1:MONOWEB.dasha:SYNAPSE:DO:SEND.MSG:mzh:at 14%3A30%2C 100%25 sure",
       "ok": false,
-      "why": "%2C is not a known escape"
+      "why": "%2C is not a known escape",
+      "error": "E_ESCAPE"
     },
     {
       "name": "v2 free text with colons and a percent, correctly escaped",
@@ -296,13 +297,15 @@
       "name": "v2 header is six fields",
       "wire": "2:7f:LUCH:VERTEX:ON",
       "ok": false,
-      "why": "missing noun"
+      "why": "missing noun",
+      "error": "E_SHORT"
     },
     {
       "name": "unknown version",
       "wire": "3:7f:LUCH:VERTEX:ON:LAMP",
       "ok": false,
-      "why": "version 3"
+      "why": "version 3",
+      "error": "E_VERSION"
     },
     {
       "name": "id upper case",
@@ -338,70 +341,43 @@
       "name": "bad escape",
       "wire": "2:7f:LUCH:VERTEX:ON:LAMP:x%zz",
       "ok": false,
-      "why": "not a known escape"
+      "why": "not a known escape",
+      "error": "E_ESCAPE"
     },
     {
       "name": "seventeen arguments",
       "wire": "2:7f:LUCH:VERTEX:SET:X:1:2:3:4:5:6:7:8:9:10:11:12:13:14:15:16:17",
       "ok": false,
-      "why": "at most 16 arguments"
+      "why": "at most 16 arguments",
+      "error": "E_ARGS"
     },
     {
       "name": "v1 command",
       "wire": "VERTEX:ON:LAMP:LUCH",
-      "ok": true,
-      "version": 1,
-      "id": "",
-      "from": "LUCH",
-      "to": "VERTEX",
-      "verb": "ON",
-      "noun": "LAMP",
-      "args": []
+      "ok": false,
+      "error": "E_VERSION",
+      "why": "v1 is removed from the protocol"
     },
     {
       "name": "v1 reply with args",
       "wire": "MONOVIEW:OK:JOB:DAILY:morning:3h12m2s:2026.09.10.07.00:ACHTUNG",
-      "ok": true,
-      "version": 1,
-      "id": "",
-      "from": "ACHTUNG",
-      "to": "MONOVIEW",
-      "verb": "OK",
-      "noun": "JOB",
-      "args": [
-        "DAILY",
-        "morning",
-        "3h12m2s",
-        "2026.09.10.07.00"
-      ]
+      "ok": false,
+      "error": "E_VERSION",
+      "why": "v1 is removed from the protocol"
     },
     {
       "name": "v1 has no escaping: percent is literal",
       "wire": "UKAZ:PRINT:TEXT:100%3A:MONOVIEW",
-      "ok": true,
-      "version": 1,
-      "id": "",
-      "from": "MONOVIEW",
-      "to": "UKAZ",
-      "verb": "PRINT",
-      "noun": "TEXT",
-      "args": [
-        "100%3A"
-      ]
+      "ok": false,
+      "error": "E_VERSION",
+      "why": "v1 is removed from the protocol"
     },
     {
       "name": "v1 broadcast",
       "wire": "ALL:FIRE:DAILY:morning:ACHTUNG",
-      "ok": true,
-      "version": 1,
-      "id": "",
-      "from": "ACHTUNG",
-      "to": "ALL",
-      "verb": "FIRE",
-      "noun": "DAILY",
-      "args": [
-        "morning"
-      ]
+      "ok": false,
+      "error": "E_VERSION",
+      "why": "v1 is removed from the protocol"
     },
     {
       "name": "v1 needs four fields",
@@ -413,7 +389,148 @@
       "name": "empty frame",
       "wire": "",
       "ok": false,
-      "why": "empty"
+      "why": "empty",
+      "error": "E_EMPTY"
+    },
+    {
+      "name": "MORE is an ordinary frame",
+      "wire": "2:a1:SRV:ME:MORE:X:1:a:b",
+      "ok": true,
+      "version": 2,
+      "id": "a1",
+      "from": "SRV",
+      "to": "ME",
+      "verb": "MORE",
+      "noun": "X",
+      "args": [
+        "1",
+        "a",
+        "b"
+      ]
+    },
+    {
+      "name": "END is an ordinary frame",
+      "wire": "2:a1:SRV:ME:END:X:1",
+      "ok": true,
+      "version": 2,
+      "id": "a1",
+      "from": "SRV",
+      "to": "ME",
+      "verb": "END",
+      "noun": "X",
+      "args": [
+        "1"
+      ]
+    },
+    {
+      "name": "argument with NUL",
+      "wire": "2:a:A:B:C:D:x\u0000y",
+      "ok": true,
+      "version": 2,
+      "id": "a",
+      "from": "A",
+      "to": "B",
+      "verb": "C",
+      "noun": "D",
+      "args": [
+        "x\u0000y"
+      ]
+    },
+    {
+      "name": "argument with CR and LF is data on a WebSocket",
+      "wire": "2:a:A:B:C:D:x\r\ny",
+      "ok": true,
+      "version": 2,
+      "id": "a",
+      "from": "A",
+      "to": "B",
+      "verb": "C",
+      "noun": "D",
+      "args": [
+        "x\r\ny"
+      ]
+    },
+    {
+      "name": "argument with CR is refused on a line transport",
+      "wire": "2:a:A:B:C:D:x\ry",
+      "ok": false,
+      "error": "E_CTRL",
+      "line": true
+    },
+    {
+      "name": "argument with NUL is refused on a line transport",
+      "wire": "2:a:A:B:C:D:x\u0000y",
+      "ok": false,
+      "error": "E_CTRL",
+      "line": true
+    },
+    {
+      "name": "argument of 300 bytes now parses",
+      "wire": "2:a:A:B:C:D:yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+      "ok": true,
+      "version": 2,
+      "id": "a",
+      "from": "A",
+      "to": "B",
+      "verb": "C",
+      "noun": "D",
+      "args": [
+        "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+      ]
+    },
+    {
+      "name": "version 2 alone",
+      "wire": "2",
+      "ok": false,
+      "error": "E_SHORT"
+    },
+    {
+      "name": "version 22",
+      "wire": "22:7f:LUCH:VERTEX:ON:LAMP",
+      "ok": false,
+      "error": "E_VERSION"
+    },
+    {
+      "name": "version 02",
+      "wire": "02:7f:LUCH:VERTEX:ON:LAMP",
+      "ok": false,
+      "error": "E_VERSION"
+    },
+    {
+      "name": "empty noun",
+      "wire": "2:7f:LUCH:VERTEX:ON:",
+      "ok": false,
+      "error": "E_NOUN_SYNTAX"
+    },
+    {
+      "name": "header field escaped",
+      "wire": "2:7%66:LUCH:VERTEX:ON:LAMP",
+      "ok": false,
+      "error": "E_ID"
+    },
+    {
+      "name": "percent at end",
+      "wire": "2:a:A:B:C:D:50%",
+      "ok": false,
+      "error": "E_ESCAPE"
+    },
+    {
+      "name": "percent-7C is a record escape only",
+      "wire": "2:a:A:B:C:D:a%7Cb",
+      "ok": false,
+      "error": "E_ESCAPE"
+    },
+    {
+      "name": "percent-41 is unknown",
+      "wire": "2:a:A:B:C:D:%41",
+      "ok": false,
+      "error": "E_ESCAPE"
+    },
+    {
+      "name": "v1 with the verb first",
+      "wire": "ON:LAMP:VERTEX:LUCH",
+      "ok": false,
+      "error": "E_VERSION"
     }
   ],
   "encode": [
@@ -466,7 +583,9 @@
       "verb": "ON",
       "noun": "LAMP",
       "args": [],
-      "wire": "VERTEX:ON:LAMP:LUCH"
+      "wire": "VERTEX:ON:LAMP:LUCH",
+      "ok": false,
+      "why": "v1 is removed: it cannot be built"
     },
     {
       "name": "v1 cannot carry a colon",
@@ -480,7 +599,2105 @@
         "at 14:30"
       ],
       "ok": false,
-      "why": "v1 has no escaping; refuse rather than corrupt"
+      "why": "v1 is removed: it cannot be built"
+    },
+    {
+      "name": "v2 header at every maximum",
+      "version": 2,
+      "id": "12345678",
+      "from": "bbbbbbbbbbbbbbbbbbbb/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.cccccccccc",
+      "to": "bbbbbbbbbbbbbbbbbbbb/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.cccccccccc",
+      "verb": "VVVVVVVVVVVVVVV",
+      "noun": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+      "args": [],
+      "wire": "2:12345678:bbbbbbbbbbbbbbbbbbbb/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.cccccccccc:bbbbbbbbbbbbbbbbbbbb/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.cccccccccc:VVVVVVVVVVVVVVV:nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"
+    },
+    {
+      "name": "v2 sixteen arguments",
+      "version": 2,
+      "id": "a",
+      "from": "A",
+      "to": "B",
+      "verb": "C",
+      "noun": "D",
+      "args": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15"
+      ],
+      "wire": "2:a:A:B:C:D:0:1:2:3:4:5:6:7:8:9:10:11:12:13:14:15"
+    },
+    {
+      "name": "v2 seventeen arguments",
+      "version": 2,
+      "id": "a",
+      "from": "A",
+      "to": "B",
+      "verb": "C",
+      "noun": "D",
+      "args": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16"
+      ],
+      "ok": false,
+      "error": "E_ARGS",
+      "why": "at most 16"
+    },
+    {
+      "name": "v2 nine-byte id",
+      "version": 2,
+      "id": "123456789",
+      "from": "A",
+      "to": "B",
+      "verb": "C",
+      "noun": "D",
+      "args": [],
+      "ok": false,
+      "error": "E_ID"
+    },
+    {
+      "name": "v2 colon in noun",
+      "version": 2,
+      "id": "a",
+      "from": "A",
+      "to": "B",
+      "verb": "C",
+      "noun": "D:E",
+      "args": [],
+      "ok": false,
+      "error": "E_NOUN_SYNTAX"
+    },
+    {
+      "name": "v2 empty argument",
+      "version": 2,
+      "id": "a",
+      "from": "A",
+      "to": "B",
+      "verb": "C",
+      "noun": "D",
+      "args": [
+        "",
+        ""
+      ],
+      "wire": "2:a:A:B:C:D::"
+    },
+    {
+      "name": "v2 NUL and non-ASCII argument",
+      "version": 2,
+      "id": "a",
+      "from": "A",
+      "to": "B",
+      "verb": "C",
+      "noun": "D",
+      "args": [
+        "\u0000é"
+      ],
+      "wire": "2:a:A:B:C:D:\u0000é"
+    }
+  ],
+  "parse_bytes_about": "Whole frames as hex (wire_hex): bytes that JSON text cannot hold. A frame is valid UTF-8 (SPEC section 9); parse refuses the rest with E_UTF8, after every other check and after E_CTRL. line: true parses as a line transport.",
+  "parse_bytes": [
+    {
+      "name": "valid: ascii only",
+      "wire_hex": "323a613a413a423a433a443a616263",
+      "ok": true
+    },
+    {
+      "name": "valid: NUL is a valid UTF-8 character",
+      "wire_hex": "323a613a413a423a433a443a780079",
+      "ok": true
+    },
+    {
+      "name": "valid: U+0080 (C2 80), the least two-byte",
+      "wire_hex": "323a613a413a423a433a443ac280",
+      "ok": true
+    },
+    {
+      "name": "valid: U+00E9 (C3 A9)",
+      "wire_hex": "323a613a413a423a433a443ac3a9",
+      "ok": true
+    },
+    {
+      "name": "valid: U+07FF (DF BF), the greatest two-byte",
+      "wire_hex": "323a613a413a423a433a443adfbf",
+      "ok": true
+    },
+    {
+      "name": "valid: U+0800 (E0 A0 80), the least three-byte",
+      "wire_hex": "323a613a413a423a433a443ae0a080",
+      "ok": true
+    },
+    {
+      "name": "valid: U+20AC (E2 82 AC)",
+      "wire_hex": "323a613a413a423a433a443ae282ac",
+      "ok": true
+    },
+    {
+      "name": "valid: U+D7FF (ED 9F BF), just below the surrogates",
+      "wire_hex": "323a613a413a423a433a443aed9fbf",
+      "ok": true
+    },
+    {
+      "name": "valid: U+E000 (EE 80 80), just above the surrogates",
+      "wire_hex": "323a613a413a423a433a443aee8080",
+      "ok": true
+    },
+    {
+      "name": "valid: U+FFFE, a noncharacter, is valid",
+      "wire_hex": "323a613a413a423a433a443aefbfbe",
+      "ok": true
+    },
+    {
+      "name": "valid: U+FFFF (EF BF BF)",
+      "wire_hex": "323a613a413a423a433a443aefbfbf",
+      "ok": true
+    },
+    {
+      "name": "valid: U+10000 (F0 90 80 80), the least four-byte",
+      "wire_hex": "323a613a413a423a433a443af0908080",
+      "ok": true
+    },
+    {
+      "name": "valid: U+1F600 (F0 9F 98 80)",
+      "wire_hex": "323a613a413a423a433a443af09f9880",
+      "ok": true
+    },
+    {
+      "name": "valid: U+10FFFF (F4 8F BF BF), the greatest",
+      "wire_hex": "323a613a413a423a433a443af48fbfbf",
+      "ok": true
+    },
+    {
+      "name": "valid: text in several arguments",
+      "wire_hex": "323a613a413a423a433a443ad09fd1803a783ae282ac",
+      "ok": true
+    },
+    {
+      "name": "a lone continuation byte (80)",
+      "wire_hex": "323a613a413a423a433a443a80",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "a lone continuation byte (BF) after text",
+      "wire_hex": "323a613a413a423a433a443a6162bf",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "C0 is never a lead byte",
+      "wire_hex": "323a613a413a423a433a443ac080",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "overlong NUL (C0 80)",
+      "wire_hex": "323a613a413a423a433a443ac080",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "overlong slash (C1 BF)",
+      "wire_hex": "323a613a413a423a433a443ac1bf",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "overlong three-byte (E0 80 80)",
+      "wire_hex": "323a613a413a423a433a443ae08080",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "overlong three-byte (E0 9F BF)",
+      "wire_hex": "323a613a413a423a433a443ae09fbf",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "overlong four-byte (F0 80 80 80)",
+      "wire_hex": "323a613a413a423a433a443af0808080",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "overlong four-byte (F0 8F BF BF)",
+      "wire_hex": "323a613a413a423a433a443af08fbfbf",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "surrogate U+D800 (ED A0 80)",
+      "wire_hex": "323a613a413a423a433a443aeda080",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "surrogate U+DFFF (ED BF BF)",
+      "wire_hex": "323a613a413a423a433a443aedbfbf",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "above U+10FFFF (F4 90 80 80)",
+      "wire_hex": "323a613a413a423a433a443af4908080",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "F5 is never a lead byte",
+      "wire_hex": "323a613a413a423a433a443af5808080",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "FE",
+      "wire_hex": "323a613a413a423a433a443afe",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "FF",
+      "wire_hex": "323a613a413a423a433a443aff",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "a two-byte lead truncated by the end of the frame",
+      "wire_hex": "323a613a413a423a433a443ac3",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "a two-byte lead truncated by the next field",
+      "wire_hex": "323a613a413a423a433a443ac33a78",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "a three-byte sequence cut after two bytes",
+      "wire_hex": "323a613a413a423a433a443ae282",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "a three-byte sequence cut after two bytes, next field",
+      "wire_hex": "323a613a413a423a433a443ae2823a78",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "a four-byte sequence cut after three bytes",
+      "wire_hex": "323a613a413a423a433a443af09f98",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "a lead byte followed by ASCII",
+      "wire_hex": "323a613a413a423a433a443ac361",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "a lead byte followed by another lead byte",
+      "wire_hex": "323a613a413a423a433a443ac3c3a9",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "a bad byte in the second argument",
+      "wire_hex": "323a613a413a423a433a443a6f6b3aff",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "a bad byte in the last of sixteen arguments",
+      "wire_hex": "323a613a413a423a433a443a613a613a613a613a613a613a613a613a613a613a613a613a613a613a613aff",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "a continuation byte after a complete character",
+      "wire_hex": "323a613a413a423a433a443ac3a9a9",
+      "ok": false,
+      "error": "E_UTF8"
+    },
+    {
+      "name": "a bad byte in the noun is the noun's error first",
+      "wire_hex": "323a613a413a423a433a44c3a9",
+      "ok": false,
+      "error": "E_NOUN_SYNTAX"
+    },
+    {
+      "name": "a percent escape of a bad byte is an escape error, not a UTF-8 one",
+      "wire_hex": "323a613a413a423a433a443a254646",
+      "ok": false,
+      "error": "E_ESCAPE"
+    },
+    {
+      "name": "a control byte on a line transport is refused before the UTF-8 check",
+      "wire_hex": "323a613a413a423a433a443a0aff",
+      "ok": false,
+      "error": "E_CTRL",
+      "line": true
+    },
+    {
+      "name": "a bad byte on a line transport is refused as UTF-8",
+      "wire_hex": "323a613a413a423a433a443aff",
+      "ok": false,
+      "error": "E_UTF8",
+      "line": true
+    }
+  ],
+  "limits": {
+    "max_frame": 4096,
+    "max_frame_leaf": 512,
+    "max_args": 16,
+    "max_address": 63,
+    "max_node": 31,
+    "max_id": 8,
+    "max_verb": 15,
+    "max_noun": 63,
+    "max_more": 64,
+    "min_frame_declared": 96
+  },
+  "parse_gen": [
+    {
+      "name": "one argument of 0 bytes",
+      "head": "2:a1:A:B:OK:X:",
+      "fill": "x",
+      "n": 0,
+      "tail": "",
+      "ok": true,
+      "arg_lens": [
+        0
+      ]
+    },
+    {
+      "name": "one argument of 1 bytes",
+      "head": "2:a1:A:B:OK:X:",
+      "fill": "x",
+      "n": 1,
+      "tail": "",
+      "ok": true,
+      "arg_lens": [
+        1
+      ]
+    },
+    {
+      "name": "one argument of 255 bytes",
+      "head": "2:a1:A:B:OK:X:",
+      "fill": "x",
+      "n": 255,
+      "tail": "",
+      "ok": true,
+      "arg_lens": [
+        255
+      ]
+    },
+    {
+      "name": "one argument of 256 bytes",
+      "head": "2:a1:A:B:OK:X:",
+      "fill": "x",
+      "n": 256,
+      "tail": "",
+      "ok": true,
+      "arg_lens": [
+        256
+      ]
+    },
+    {
+      "name": "one argument of 257 bytes",
+      "head": "2:a1:A:B:OK:X:",
+      "fill": "x",
+      "n": 257,
+      "tail": "",
+      "ok": true,
+      "arg_lens": [
+        257
+      ]
+    },
+    {
+      "name": "one argument of 300 bytes",
+      "head": "2:a1:A:B:OK:X:",
+      "fill": "x",
+      "n": 300,
+      "tail": "",
+      "ok": true,
+      "arg_lens": [
+        300
+      ]
+    },
+    {
+      "name": "one argument of 1000 bytes",
+      "head": "2:a1:A:B:OK:X:",
+      "fill": "x",
+      "n": 1000,
+      "tail": "",
+      "ok": true,
+      "arg_lens": [
+        1000
+      ]
+    },
+    {
+      "name": "one argument of 4000 bytes",
+      "head": "2:a1:A:B:OK:X:",
+      "fill": "x",
+      "n": 4000,
+      "tail": "",
+      "ok": true,
+      "arg_lens": [
+        4000
+      ]
+    },
+    {
+      "name": "argument fills the frame exactly (4096)",
+      "head": "2:a1:A:B:OK:X:",
+      "fill": "x",
+      "n": 4082,
+      "tail": "",
+      "ok": true,
+      "arg_lens": [
+        4082
+      ]
+    },
+    {
+      "name": "argument one byte over the frame (4097)",
+      "head": "2:a1:A:B:OK:X:",
+      "fill": "x",
+      "n": 4083,
+      "tail": "",
+      "ok": false,
+      "error": "E_TOO_LONG"
+    },
+    {
+      "name": "leaf: 512 exactly",
+      "head": "2:a1:A:B:OK:X:",
+      "fill": "x",
+      "n": 498,
+      "tail": "",
+      "ok": true,
+      "max_frame": 512,
+      "arg_lens": [
+        498
+      ]
+    },
+    {
+      "name": "leaf: 513",
+      "head": "2:a1:A:B:OK:X:",
+      "fill": "x",
+      "n": 499,
+      "tail": "",
+      "ok": false,
+      "error": "E_TOO_LONG",
+      "max_frame": 512
+    },
+    {
+      "name": "declared limit 100: fits",
+      "head": "2:a1:A:B:OK:X:",
+      "fill": "x",
+      "n": 86,
+      "tail": "",
+      "ok": true,
+      "max_frame": 100,
+      "arg_lens": [
+        86
+      ]
+    },
+    {
+      "name": "declared limit 100: one over",
+      "head": "2:a1:A:B:OK:X:",
+      "fill": "x",
+      "n": 87,
+      "tail": "",
+      "ok": false,
+      "error": "E_TOO_LONG",
+      "max_frame": 100
+    },
+    {
+      "name": "limit counts escaped bytes: 1360 colons are 4080",
+      "head": "2:a1:A:B:OK:X:",
+      "fill": "%3A",
+      "n": 1360,
+      "tail": "",
+      "ok": true,
+      "arg_lens": [
+        1360
+      ]
+    },
+    {
+      "name": "limit counts escaped bytes: 1361 colons are 4083 (4097)",
+      "head": "2:a1:A:B:OK:X:",
+      "fill": "%3A",
+      "n": 1361,
+      "tail": "",
+      "ok": false,
+      "error": "E_TOO_LONG"
+    },
+    {
+      "name": "15 arguments of 255 bytes",
+      "head": "2:a1:A:B:OK:X",
+      "fill": ":xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "n": 15,
+      "tail": "",
+      "ok": true,
+      "arg_lens": [
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255
+      ]
+    },
+    {
+      "name": "16 arguments of 255 bytes overflow the frame",
+      "head": "2:a1:A:B:OK:X",
+      "fill": ":xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "n": 16,
+      "tail": "",
+      "ok": false,
+      "error": "E_TOO_LONG"
+    },
+    {
+      "name": "16 empty arguments",
+      "head": "2:a1:A:B:OK:X",
+      "fill": ":",
+      "n": 16,
+      "tail": "",
+      "ok": true,
+      "arg_lens": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "17 empty arguments",
+      "head": "2:a1:A:B:OK:X",
+      "fill": ":",
+      "n": 17,
+      "tail": "",
+      "ok": false,
+      "error": "E_ARGS"
+    },
+    {
+      "name": "17 one-byte arguments",
+      "head": "2:a1:A:B:OK:X",
+      "fill": ":x",
+      "n": 17,
+      "tail": "",
+      "ok": false,
+      "error": "E_ARGS"
+    },
+    {
+      "name": "thousands of colons",
+      "head": "2:a1:A:B:OK:X",
+      "fill": ":",
+      "n": 3000,
+      "tail": "",
+      "ok": false,
+      "error": "E_ARGS"
+    },
+    {
+      "name": "id of 8",
+      "head": "2:",
+      "fill": "1",
+      "n": 8,
+      "tail": ":A:B:C:D",
+      "ok": true,
+      "id": "11111111"
+    },
+    {
+      "name": "id of 9",
+      "head": "2:",
+      "fill": "1",
+      "n": 9,
+      "tail": ":A:B:C:D",
+      "ok": false,
+      "error": "E_ID"
+    },
+    {
+      "name": "verb of 15",
+      "head": "2:a:A:B:",
+      "fill": "V",
+      "n": 15,
+      "tail": ":D",
+      "ok": true
+    },
+    {
+      "name": "verb of 16",
+      "head": "2:a:A:B:",
+      "fill": "V",
+      "n": 16,
+      "tail": ":D",
+      "ok": false,
+      "error": "E_VERB_SYNTAX"
+    },
+    {
+      "name": "noun of 63",
+      "head": "2:a:A:B:C:",
+      "fill": "n",
+      "n": 63,
+      "tail": "",
+      "ok": true
+    },
+    {
+      "name": "noun of 64",
+      "head": "2:a:A:B:C:",
+      "fill": "n",
+      "n": 64,
+      "tail": "",
+      "ok": false,
+      "error": "E_NOUN_SYNTAX"
+    },
+    {
+      "name": "node of 31 as sender",
+      "head": "2:a:",
+      "fill": "A",
+      "n": 31,
+      "tail": ":B:C:D",
+      "ok": true
+    },
+    {
+      "name": "node of 32 as sender",
+      "head": "2:a:",
+      "fill": "A",
+      "n": 32,
+      "tail": ":B:C:D",
+      "ok": false,
+      "error": "E_ADDRESS"
+    },
+    {
+      "name": "node of 31 as recipient",
+      "head": "2:a:A:",
+      "fill": "B",
+      "n": 31,
+      "tail": ":C:D",
+      "ok": true
+    },
+    {
+      "name": "node of 32 as recipient",
+      "head": "2:a:A:",
+      "fill": "B",
+      "n": 32,
+      "tail": ":C:D",
+      "ok": false,
+      "error": "E_ADDRESS"
+    },
+    {
+      "name": "address of 63 (bubble 61 + / + A)",
+      "head": "2:a:",
+      "fill": "b",
+      "n": 61,
+      "tail": "/A:B:C:D",
+      "ok": true
+    },
+    {
+      "name": "address of 64",
+      "head": "2:a:",
+      "fill": "b",
+      "n": 62,
+      "tail": "/A:B:C:D",
+      "ok": false,
+      "error": "E_ADDRESS"
+    }
+  ],
+  "parse_lenient": [
+    {
+      "name": "lowercase hex accepted on read",
+      "wire": "2:a:A:B:C:D:14%3a30",
+      "ok": true,
+      "version": 2,
+      "id": "a",
+      "from": "A",
+      "to": "B",
+      "verb": "C",
+      "noun": "D",
+      "args": [
+        "14:30"
+      ],
+      "lenient": true
+    },
+    {
+      "name": "mixed case hex",
+      "wire": "2:a:A:B:C:D:%3a%3A%25",
+      "ok": true,
+      "version": 2,
+      "id": "a",
+      "from": "A",
+      "to": "B",
+      "verb": "C",
+      "noun": "D",
+      "args": [
+        "::%"
+      ],
+      "lenient": true
+    }
+  ],
+  "encode_gen": [
+    {
+      "name": "argument of 300 bytes",
+      "id": "a1",
+      "from": "A",
+      "to": "B",
+      "verb": "OK",
+      "noun": "X",
+      "args_gen": [
+        {
+          "fill": "x",
+          "n": 300
+        }
+      ],
+      "ok": true,
+      "wire_len": 314
+    },
+    {
+      "name": "argument of 4082 fills the frame",
+      "id": "a1",
+      "from": "A",
+      "to": "B",
+      "verb": "OK",
+      "noun": "X",
+      "args_gen": [
+        {
+          "fill": "x",
+          "n": 4082
+        }
+      ],
+      "ok": true,
+      "wire_len": 4096
+    },
+    {
+      "name": "argument of 4083 does not",
+      "id": "a1",
+      "from": "A",
+      "to": "B",
+      "verb": "OK",
+      "noun": "X",
+      "args_gen": [
+        {
+          "fill": "x",
+          "n": 4083
+        }
+      ],
+      "ok": false,
+      "error": "E_TOO_LONG"
+    },
+    {
+      "name": "leaf 498",
+      "id": "a1",
+      "from": "A",
+      "to": "B",
+      "verb": "OK",
+      "noun": "X",
+      "args_gen": [
+        {
+          "fill": "x",
+          "n": 498
+        }
+      ],
+      "ok": true,
+      "max_frame": 512,
+      "wire_len": 512
+    },
+    {
+      "name": "leaf 499",
+      "id": "a1",
+      "from": "A",
+      "to": "B",
+      "verb": "OK",
+      "noun": "X",
+      "args_gen": [
+        {
+          "fill": "x",
+          "n": 499
+        }
+      ],
+      "ok": false,
+      "max_frame": 512,
+      "error": "E_TOO_LONG"
+    },
+    {
+      "name": "1360 colons escape to 4080",
+      "id": "a1",
+      "from": "A",
+      "to": "B",
+      "verb": "OK",
+      "noun": "X",
+      "args_gen": [
+        {
+          "fill": ":",
+          "n": 1360
+        }
+      ],
+      "ok": true,
+      "wire_len": 4094
+    },
+    {
+      "name": "1361 colons do not",
+      "id": "a1",
+      "from": "A",
+      "to": "B",
+      "verb": "OK",
+      "noun": "X",
+      "args_gen": [
+        {
+          "fill": ":",
+          "n": 1361
+        }
+      ],
+      "ok": false,
+      "error": "E_TOO_LONG"
+    }
+  ],
+  "stream": [
+    {
+      "name": "single OK",
+      "frames": [
+        "2:a1:SRV:ME:OK:X:1"
+      ],
+      "outcomes": [
+        "SINGLE"
+      ]
+    },
+    {
+      "name": "one part",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:1:a",
+        "2:a1:SRV:ME:END:X:1"
+      ],
+      "outcomes": [
+        "PART:1",
+        "END:1"
+      ]
+    },
+    {
+      "name": "three parts",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:1:a:b",
+        "2:a1:SRV:ME:MORE:X:2:c",
+        "2:a1:SRV:ME:MORE:X:3",
+        "2:a1:SRV:ME:END:X:3"
+      ],
+      "outcomes": [
+        "PART:1",
+        "PART:2",
+        "PART:3",
+        "END:3"
+      ]
+    },
+    {
+      "name": "ERR ends a stream",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:1:a",
+        "2:a1:SRV:ME:ERR:INTERNAL"
+      ],
+      "outcomes": [
+        "PART:1",
+        "ERROR"
+      ]
+    },
+    {
+      "name": "ERR first",
+      "frames": [
+        "2:a1:SRV:ME:ERR:BUSY:no"
+      ],
+      "outcomes": [
+        "ERROR"
+      ]
+    },
+    {
+      "name": "gap",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:1:a",
+        "2:a1:SRV:ME:MORE:X:3:c"
+      ],
+      "outcomes": [
+        "PART:1",
+        "VIOLATION:GAP"
+      ]
+    },
+    {
+      "name": "starts at 2",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:2:a"
+      ],
+      "outcomes": [
+        "VIOLATION:GAP"
+      ]
+    },
+    {
+      "name": "duplicate",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:1:a",
+        "2:a1:SRV:ME:MORE:X:1:a"
+      ],
+      "outcomes": [
+        "PART:1",
+        "VIOLATION:DUPLICATE"
+      ]
+    },
+    {
+      "name": "out of order",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:1:a",
+        "2:a1:SRV:ME:MORE:X:2:b",
+        "2:a1:SRV:ME:MORE:X:1:a"
+      ],
+      "outcomes": [
+        "PART:1",
+        "PART:2",
+        "VIOLATION:DUPLICATE"
+      ]
+    },
+    {
+      "name": "noun changes",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:1:a",
+        "2:a1:SRV:ME:MORE:Y:2:b"
+      ],
+      "outcomes": [
+        "PART:1",
+        "VIOLATION:NOUN_CHANGED"
+      ]
+    },
+    {
+      "name": "END noun changes",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:1:a",
+        "2:a1:SRV:ME:END:Y:1"
+      ],
+      "outcomes": [
+        "PART:1",
+        "VIOLATION:NOUN_CHANGED"
+      ]
+    },
+    {
+      "name": "count mismatch",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:1:a",
+        "2:a1:SRV:ME:MORE:X:2:b",
+        "2:a1:SRV:ME:END:X:1"
+      ],
+      "outcomes": [
+        "PART:1",
+        "PART:2",
+        "VIOLATION:COUNT_MISMATCH"
+      ]
+    },
+    {
+      "name": "END first",
+      "frames": [
+        "2:a1:SRV:ME:END:X:1"
+      ],
+      "outcomes": [
+        "VIOLATION:END_FIRST"
+      ]
+    },
+    {
+      "name": "MORE after END",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:1:a",
+        "2:a1:SRV:ME:END:X:1",
+        "2:a1:SRV:ME:MORE:X:2:b"
+      ],
+      "outcomes": [
+        "PART:1",
+        "END:1",
+        "VIOLATION:AFTER_END"
+      ]
+    },
+    {
+      "name": "MORE after single OK",
+      "frames": [
+        "2:a1:SRV:ME:OK:X",
+        "2:a1:SRV:ME:MORE:X:1:a"
+      ],
+      "outcomes": [
+        "SINGLE",
+        "VIOLATION:AFTER_END"
+      ]
+    },
+    {
+      "name": "OK after MORE",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:1:a",
+        "2:a1:SRV:ME:OK:X"
+      ],
+      "outcomes": [
+        "PART:1",
+        "VIOLATION:MIXED"
+      ]
+    },
+    {
+      "name": "END with extra args",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:1:a",
+        "2:a1:SRV:ME:END:X:1:z"
+      ],
+      "outcomes": [
+        "PART:1",
+        "VIOLATION:BAD_END"
+      ]
+    },
+    {
+      "name": "END count 0",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:1:a",
+        "2:a1:SRV:ME:END:X:0"
+      ],
+      "outcomes": [
+        "PART:1",
+        "VIOLATION:BAD_END"
+      ]
+    },
+    {
+      "name": "seq 0",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:0"
+      ],
+      "outcomes": [
+        "VIOLATION:SEQ_ZERO"
+      ]
+    },
+    {
+      "name": "seq 064",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:064"
+      ],
+      "outcomes": [
+        "VIOLATION:BAD_SEQ"
+      ]
+    },
+    {
+      "name": "seq +1",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:+1"
+      ],
+      "outcomes": [
+        "VIOLATION:BAD_SEQ"
+      ]
+    },
+    {
+      "name": "seq -1",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:-1"
+      ],
+      "outcomes": [
+        "VIOLATION:BAD_SEQ"
+      ]
+    },
+    {
+      "name": "seq 65",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:65"
+      ],
+      "outcomes": [
+        "VIOLATION:SEQ_CAP"
+      ]
+    },
+    {
+      "name": "seq 2^64",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:18446744073709551616"
+      ],
+      "outcomes": [
+        "VIOLATION:SEQ_CAP"
+      ]
+    },
+    {
+      "name": "seq missing",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X"
+      ],
+      "outcomes": [
+        "VIOLATION:BAD_SEQ"
+      ]
+    },
+    {
+      "name": "sticky violation",
+      "frames": [
+        "2:a1:SRV:ME:MORE:X:3",
+        "2:a1:SRV:ME:MORE:X:1:a",
+        "2:a1:SRV:ME:END:X:1"
+      ],
+      "outcomes": [
+        "VIOLATION:GAP",
+        "VIOLATION:GAP",
+        "VIOLATION:GAP"
+      ]
+    }
+  ],
+  "values": [
+    {
+      "kind": "bool",
+      "params": "",
+      "value": "ON",
+      "ok": true,
+      "canon": "ON"
+    },
+    {
+      "kind": "bool",
+      "params": "",
+      "value": "on",
+      "ok": true,
+      "canon": "ON"
+    },
+    {
+      "kind": "bool",
+      "params": "",
+      "value": "On",
+      "ok": true,
+      "canon": "ON"
+    },
+    {
+      "kind": "bool",
+      "params": "",
+      "value": "oFf",
+      "ok": true,
+      "canon": "OFF"
+    },
+    {
+      "kind": "bool",
+      "params": "",
+      "value": "",
+      "ok": false
+    },
+    {
+      "kind": "bool",
+      "params": "",
+      "value": "true",
+      "ok": false
+    },
+    {
+      "kind": "bool",
+      "params": "",
+      "value": "1",
+      "ok": false
+    },
+    {
+      "kind": "bool",
+      "params": "",
+      "value": "ONN",
+      "ok": false
+    },
+    {
+      "kind": "bool",
+      "params": "",
+      "value": " ON",
+      "ok": false
+    },
+    {
+      "kind": "none",
+      "params": "",
+      "value": "",
+      "ok": true,
+      "canon": ""
+    },
+    {
+      "kind": "none",
+      "params": "",
+      "value": "x",
+      "ok": false
+    },
+    {
+      "kind": "int",
+      "params": "0|255",
+      "value": "200",
+      "ok": true,
+      "canon": "200"
+    },
+    {
+      "kind": "int",
+      "params": "0|255",
+      "value": "+007",
+      "ok": true,
+      "canon": "7"
+    },
+    {
+      "kind": "int",
+      "params": "0|255",
+      "value": "0",
+      "ok": true,
+      "canon": "0"
+    },
+    {
+      "kind": "int",
+      "params": "0|255",
+      "value": "255",
+      "ok": true,
+      "canon": "255"
+    },
+    {
+      "kind": "int",
+      "params": "0|255",
+      "value": "-0",
+      "ok": true,
+      "canon": "0"
+    },
+    {
+      "kind": "int",
+      "params": "0|255",
+      "value": "256",
+      "ok": false
+    },
+    {
+      "kind": "int",
+      "params": "0|255",
+      "value": "-1",
+      "ok": false
+    },
+    {
+      "kind": "int",
+      "params": "0|255",
+      "value": "",
+      "ok": false
+    },
+    {
+      "kind": "int",
+      "params": "0|255",
+      "value": "1.0",
+      "ok": false
+    },
+    {
+      "kind": "int",
+      "params": "0|255",
+      "value": "99999999999999999999",
+      "ok": false
+    },
+    {
+      "kind": "int",
+      "params": "0|255",
+      "value": "0x10",
+      "ok": false
+    },
+    {
+      "kind": "int",
+      "params": "0|255",
+      "value": "1_0",
+      "ok": false
+    },
+    {
+      "kind": "int",
+      "params": "0|255",
+      "value": " 1",
+      "ok": false
+    },
+    {
+      "kind": "int",
+      "params": "-9223372036854775808|9223372036854775807",
+      "value": "-9223372036854775808",
+      "ok": true,
+      "canon": "-9223372036854775808"
+    },
+    {
+      "kind": "int",
+      "params": "-9223372036854775808|9223372036854775807",
+      "value": "9223372036854775808",
+      "ok": false
+    },
+    {
+      "kind": "str",
+      "params": "",
+      "value": "hello",
+      "ok": true,
+      "canon": "hello"
+    },
+    {
+      "kind": "str",
+      "params": "",
+      "value": "",
+      "ok": true,
+      "canon": ""
+    },
+    {
+      "kind": "str",
+      "params": "5",
+      "value": "hello",
+      "ok": true,
+      "canon": "hello"
+    },
+    {
+      "kind": "str",
+      "params": "5",
+      "value": "hello!",
+      "ok": false
+    },
+    {
+      "kind": "str",
+      "params": "0",
+      "value": "free",
+      "ok": true,
+      "canon": "free"
+    },
+    {
+      "kind": "str",
+      "params": "",
+      "value": "Пересдача ГОС",
+      "ok": true,
+      "canon": "Пересдача ГОС"
+    },
+    {
+      "kind": "str",
+      "params": "",
+      "value": "14:30 | 100%",
+      "ok": true,
+      "canon": "14:30 | 100%"
+    },
+    {
+      "kind": "str",
+      "params": "",
+      "value": "a\nb",
+      "ok": false
+    },
+    {
+      "kind": "str",
+      "params": "",
+      "value": "a\rb",
+      "ok": false
+    },
+    {
+      "kind": "str",
+      "params": "",
+      "value": "\u001b[31m",
+      "ok": false
+    },
+    {
+      "kind": "str",
+      "params": "",
+      "value": "a",
+      "ok": false
+    },
+    {
+      "kind": "str",
+      "params": "",
+      "value": "a\tb",
+      "ok": false
+    },
+    {
+      "kind": "str",
+      "params": "",
+      "value": "a\u0000b",
+      "ok": false
+    },
+    {
+      "kind": "str",
+      "params": "3",
+      "value": "абв",
+      "ok": false,
+      "why": "the limit counts bytes"
+    },
+    {
+      "kind": "enum",
+      "params": "a|B|c",
+      "value": "b",
+      "ok": true,
+      "canon": "B"
+    },
+    {
+      "kind": "enum",
+      "params": "a|B|c",
+      "value": "C",
+      "ok": true,
+      "canon": "c"
+    },
+    {
+      "kind": "enum",
+      "params": "a|B|c",
+      "value": "d",
+      "ok": false
+    },
+    {
+      "kind": "enum",
+      "params": "a|B|c",
+      "value": "",
+      "ok": false
+    },
+    {
+      "kind": "enum",
+      "params": "a%7Cb|c",
+      "value": "a|b",
+      "ok": true,
+      "canon": "a|b"
+    },
+    {
+      "kind": "enum",
+      "params": "k",
+      "value": "K",
+      "ok": false,
+      "why": "no Unicode case folding"
+    },
+    {
+      "kind": "enum",
+      "params": "",
+      "value": "",
+      "ok": false,
+      "why": "an enum has at least one non-empty value",
+      "params_ok": false
+    },
+    {
+      "kind": "enum",
+      "params": "a||b",
+      "value": "a",
+      "ok": false,
+      "params_ok": false
+    },
+    {
+      "kind": "enum",
+      "params": "a|%3A",
+      "value": "a",
+      "ok": false,
+      "why": "%3A is a field escape, not a record escape",
+      "params_ok": false
+    },
+    {
+      "kind": "blob",
+      "params": "",
+      "value": "sha256.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "ok": true,
+      "canon": "sha256.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    {
+      "kind": "blob",
+      "params": "",
+      "value": "SHA256.0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+      "ok": false
+    },
+    {
+      "kind": "blob",
+      "params": "",
+      "value": "sha256.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde",
+      "ok": false
+    },
+    {
+      "kind": "blob",
+      "params": "",
+      "value": "sha256.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0",
+      "ok": false
+    },
+    {
+      "kind": "blob",
+      "params": "",
+      "value": "sha1.0000000000000000000000000000000000000000000000000000000000000000",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10T07:00:00Z",
+      "ok": true,
+      "canon": "2026-09-10T07:00:00Z"
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10T07:00:00+00:00",
+      "ok": true,
+      "canon": "2026-09-10T07:00:00Z"
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10T07:00:00-00:00",
+      "ok": true,
+      "canon": "2026-09-10T07:00:00Z"
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10T07:00:00+05:30",
+      "ok": true,
+      "canon": "2026-09-10T07:00:00+05:30"
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10T07:00:00.123456789Z",
+      "ok": true,
+      "canon": "2026-09-10T07:00:00Z"
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2024-02-29T12:00:00Z",
+      "ok": true,
+      "canon": "2024-02-29T12:00:00Z"
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2000-02-29T00:00:00Z",
+      "ok": true,
+      "canon": "2000-02-29T00:00:00Z"
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "0000-01-01T00:00:00Z",
+      "ok": true,
+      "canon": "0000-01-01T00:00:00Z"
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "9999-12-31T23:59:59-23:59",
+      "ok": true,
+      "canon": "9999-12-31T23:59:59-23:59"
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2023-02-29T12:00:00Z",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "1900-02-29T12:00:00Z",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-04-31T00:00:00Z",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-13-01T00:00:00Z",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10T24:00:00Z",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10T23:60:00Z",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10T23:59:60Z",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10T07:00:00+24:00",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10T07:00:00+23:60",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10t07:00:00Z",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10 07:00:00Z",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10T07:00:00z",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10T07:00:00",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10T07:00:00Z ",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10T07:00:00.Z",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10T07:00:00,5Z",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10T7:00:00Z",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "2026-09-10T07:00:00+0530",
+      "ok": false
+    },
+    {
+      "kind": "time",
+      "params": "",
+      "value": "",
+      "ok": false
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "0",
+      "ok": true,
+      "canon": "0s"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "+0",
+      "ok": true,
+      "canon": "0s"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "-0",
+      "ok": true,
+      "canon": "0s"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "0s",
+      "ok": true,
+      "canon": "0s"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "1s",
+      "ok": true,
+      "canon": "1s"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "90m",
+      "ok": true,
+      "canon": "1h30m0s"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "3h12m",
+      "ok": true,
+      "canon": "3h12m0s"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "300ms",
+      "ok": true,
+      "canon": "300ms"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "1ns",
+      "ok": true,
+      "canon": "1ns"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "1us",
+      "ok": true,
+      "canon": "1µs"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "1µs",
+      "ok": true,
+      "canon": "1µs"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "1μs",
+      "ok": true,
+      "canon": "1µs"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "1.5h",
+      "ok": true,
+      "canon": "1h30m0s"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "-1.5h",
+      "ok": true,
+      "canon": "-1h30m0s"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": ".5s",
+      "ok": true,
+      "canon": "500ms"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "5.s",
+      "ok": true,
+      "canon": "5s"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "1h1m1s1ms1us1ns",
+      "ok": true,
+      "canon": "1h1m1.001001001s"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "9223372036854775807ns",
+      "ok": true,
+      "canon": "2562047h47m16.854775807s"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "-9223372036854775808ns",
+      "ok": true,
+      "canon": "-2562047h47m16.854775808s"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "1m60s",
+      "ok": true,
+      "canon": "2m0s"
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "",
+      "ok": false
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "-",
+      "ok": false
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "s",
+      "ok": false
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": ".s",
+      "ok": false
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "1",
+      "ok": false
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "1x",
+      "ok": false
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "1 s",
+      "ok": false
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "1S",
+      "ok": false
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "1d",
+      "ok": false
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "--1s",
+      "ok": false
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "1.2.3s",
+      "ok": false
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "9223372036854775808ns",
+      "ok": false
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "2562048h",
+      "ok": false
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "1h-1m",
+      "ok": false
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "9223372036854775808ns9223372036854775808ns",
+      "ok": false
+    },
+    {
+      "kind": "dur",
+      "params": "",
+      "value": "9223372036854775807ns1ns",
+      "ok": false
+    }
+  ],
+  "reg": [
+    {
+      "name": "node",
+      "wire": "2:r1:VERTEX:ALL:REG:NODE:1:vertex:2.1.1:4096",
+      "ok": true,
+      "class": 1,
+      "product": "vertex",
+      "version": "2.1.1",
+      "max_frame": 4096
+    },
+    {
+      "name": "leaf node",
+      "wire": "2:r1:V:ALL:REG:NODE:0:vertex:1:512",
+      "ok": true,
+      "class": 0,
+      "max_frame": 512
+    },
+    {
+      "name": "leaf over 512",
+      "wire": "2:r1:V:ALL:REG:NODE:0:vertex:1:513",
+      "ok": false,
+      "error": "ARG"
+    },
+    {
+      "name": "max frame 95",
+      "wire": "2:r1:V:ALL:REG:NODE:1:vertex:1:95",
+      "ok": false,
+      "error": "ARG"
+    },
+    {
+      "name": "max frame 96",
+      "wire": "2:r1:V:ALL:REG:NODE:1:vertex:1:96",
+      "ok": true,
+      "max_frame": 96
+    },
+    {
+      "name": "max frame 4097",
+      "wire": "2:r1:V:ALL:REG:NODE:1:vertex:1:4097",
+      "ok": false,
+      "error": "ARG"
+    },
+    {
+      "name": "class 4",
+      "wire": "2:r1:V:ALL:REG:NODE:4:vertex:1:4096",
+      "ok": false,
+      "error": "ARG"
+    },
+    {
+      "name": "node arity",
+      "wire": "2:r1:V:ALL:REG:NODE:1:vertex:1",
+      "ok": false,
+      "error": "ARGC"
+    },
+    {
+      "name": "unknown noun",
+      "wire": "2:r1:V:ALL:REG:WHAT:1",
+      "ok": false,
+      "error": "NOUN"
+    },
+    {
+      "name": "not REG",
+      "wire": "2:r1:V:ALL:PUB:NODE:1:vertex:1:4096",
+      "ok": false,
+      "error": "VERB"
+    },
+    {
+      "name": "bool property",
+      "wire": "2:r2:VERTEX:ALL:REG:PROP:LAMP.STATE:bool::rw:the desk lamp",
+      "ok": true,
+      "reg_name": "LAMP.STATE",
+      "type": "bool",
+      "writable": true,
+      "confirm": false,
+      "desc": "the desk lamp"
+    },
+    {
+      "name": "int property",
+      "wire": "2:r3:VERTEX:ALL:REG:PROP:LED.BRIGHT:int:0|255:rw:brightness",
+      "ok": true,
+      "type": "int",
+      "int_min": 0,
+      "int_max": 255
+    },
+    {
+      "name": "confirm access",
+      "wire": "2:r3:V:ALL:REG:PROP:X:int:0|255:rwc:b",
+      "ok": true,
+      "writable": true,
+      "confirm": true
+    },
+    {
+      "name": "read only",
+      "wire": "2:r3:V:ALL:REG:PROP:X:int:0|255:r:b",
+      "ok": true,
+      "writable": false,
+      "confirm": false
+    },
+    {
+      "name": "bad access",
+      "wire": "2:r3:V:ALL:REG:PROP:X:int:0|255:w:b",
+      "ok": false,
+      "error": "ARG"
+    },
+    {
+      "name": "property of kind none",
+      "wire": "2:r3:V:ALL:REG:PROP:X:none::rw:b",
+      "ok": false,
+      "error": "ARG"
+    },
+    {
+      "name": "property params for bool",
+      "wire": "2:r3:V:ALL:REG:PROP:X:bool:1:rw:b",
+      "ok": false,
+      "error": "ARG"
+    },
+    {
+      "name": "property int without range",
+      "wire": "2:r3:V:ALL:REG:PROP:X:int::rw:b",
+      "ok": false,
+      "error": "ARG"
+    },
+    {
+      "name": "property arity",
+      "wire": "2:r3:V:ALL:REG:PROP:X:str::r:b:extra",
+      "ok": false,
+      "error": "ARGC"
+    },
+    {
+      "name": "action",
+      "wire": "2:r4:VERTEX:ALL:REG:ACT:BUZZ.BEEP:int:0|5000:how long",
+      "ok": true,
+      "reg_name": "BUZZ.BEEP",
+      "type": "int",
+      "desc": "how long"
+    },
+    {
+      "name": "action none",
+      "wire": "2:r4:V:ALL:REG:ACT:PRINT.CUT:none::cut",
+      "ok": true,
+      "type": "none"
+    },
+    {
+      "name": "action none with params",
+      "wire": "2:r4:V:ALL:REG:ACT:PRINT.CUT:none:x:cut",
+      "ok": false,
+      "error": "ARG"
+    },
+    {
+      "name": "action arity",
+      "wire": "2:r4:V:ALL:REG:ACT:PRINT.CUT:none:",
+      "ok": false,
+      "error": "ARGC"
     }
   ]
 }

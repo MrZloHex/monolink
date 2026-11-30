@@ -28,6 +28,11 @@
   ───────────────────────────────────────────────────────────────
   ▓ VERSIONS
   Consumed as a published module: tag, then `go get` in each consumer.
+  ▪ v1.0.0 (unreleased) — the wire is one C core (`c/monolink.h`) that Go calls
+    through cgo; v1 is gone; no per-argument limit; streamed replies
+    (MORE...END); many requests in flight; handlers keep a sender's order;
+    `marshal`, `reservoir` and `stream` are modules of their own. See
+    ▓ THE C CORE, below, and ▓ MIGRATING A NODE.
   ▪ v0.3.1 (2026-09-13) — marshal changes that name their session, a Proof
     for Enrol and Redeem; the client dials again after a clean close,
     pings, and gives a write 10 s.
@@ -36,23 +41,46 @@
 
   ───────────────────────────────────────────────────────────────
   ▓ THE WIRE
-  Two dialects run on one bus while the bubble migrates. One character tells
-  them apart: v2 begins with a digit, v1 with a letter.
+    2:ID:FROM:TO:VERB:NOUN[:ARG...]               escaped, correlated
 
-    v1   TO:VERB:NOUN[:ARG...]:FROM                  no escaping
-    v2   2:ID:FROM:TO:VERB:NOUN[:ARG...]             escaped, correlated
+  "%" and ":" are escaped in every argument, so a colon a person typed is a
+  colon, not a separator. Structured arguments add a second layer for "|".
+  There is no sanitising: nothing is ever silently rewritten, and an argument
+  is bytes - as long as the frame (4096 B, 512 for a leaf) allows. v1 is
+  gone: a frame that does not begin "2:" is refused (E_VERSION), by the Go
+  binding as by the hub.
 
-  v2 escapes "%" and ":" in every field, so a colon a person typed is a colon,
-  not a separator. Structured arguments add a second layer for "|". There is no
-  sanitising: nothing is ever silently rewritten.
+  `testdata/conformance.json` (format 2) is the contract: escaping, records,
+  addresses, parsing and encoding, generated size cases, stream rules, values
+  and REG. The Go test runs every section. **Add a case before changing any
+  codec.**
 
-  **The bus itself carries v2 only.** The enforcing concentrator refuses every
-  v1 frame (SECURITY.txt §5): v1 has no id, and names its sender in its last
-  field. So a node on the bus sends `WithDialect(V2)`. v1 lives on where the
-  hub never sees it — vertex's serial line, behind uart2ws.
+  ───────────────────────────────────────────────────────────────
+  ▓ THE C CORE
+  The wire is implemented once, in freestanding C (`c/`): frame parse and
+  build, both escape layers, addresses, limits, type and value checks, REG,
+  the request table, stream reassembly and stream sending. The Go package
+  compiles it in with cgo and keeps only I/O, goroutines, TLS, reconnect and
+  API glue - there is no second Go codec to drift. `make -C c test` runs the
+  core under ASan and UBSan; `go test` runs the same table against the binding.
 
-  `testdata/conformance.json` is the contract - 60 cases of escaping, records,
-  addresses, parsing and encoding. **Add a case before changing any codec.**
+  **Building needs cgo**: `CGO_ENABLED=1` and a C compiler. A release links
+  static (deploy/build.sh):
+
+    CGO_ENABLED=1 go build -trimpath -buildvcs=false -tags netgo,osusergo \
+      -buildmode=pie -ldflags '-s -w -buildid= -linkmode external -extldflags "-static-pie -Wl,-z,relro,-z,now"'
+
+  Under `CGO_ENABLED=0` the package fails to compile, with a name that says so.
+  There is no pure-Go fallback, on purpose: a second codec is what drifts.
+  So a cross-compile needs a C toolchain for the target (CC=...), and a
+  consumer that wants to build without one (a client for another OS, say)
+  cannot. Releases are static-pie with full RELRO and BIND_NOW (see
+  deploy/build.sh).
+  Memory: Go passes flat buffers and plain structs and C keeps nothing but the
+  request table, which lives in C memory behind one mutex and is freed by
+  `Close`. It is allocated at the first request, not at `New`, and a Client
+  (or Tracker) that is dropped without `Close` is freed when collected
+  (runtime.AddCleanup), so an abandoned one leaks nothing. Go's own `-race` and cgocheck run in the tests.
 
   ───────────────────────────────────────────────────────────────
   ▓ CONTROL PLANE
@@ -60,17 +88,41 @@
   ─── A CLIENT ───
   ```go
   c := monolink.New("GOVERNOR", "wss://192.168.0.69:8443",
-      monolink.WithTLS(tlsCfg), monolink.WithDialect(monolink.V2))
+      monolink.WithTLS(tlsCfg))
   c.Connect(ctx)
 
   r, err := c.Request(ctx, "ACHTUNG", monolink.VerbGet, "JOBS")
   var re *monolink.ReplyError
   if errors.As(err, &re) { /* re.Code: BUSY, NAC, DENIED ... */ }
   ```
-  ▪ `Request` matches the answer by id in v2, and falls back to oldest-first per
-    sender in v1 - best effort, which is v1's weakness, not the library's.
-  ▪ `Reply` always answers in the dialect it was asked in, so nodes migrate one
-    at a time and their correspondents never notice.
+  ▪ `Request` matches the answer by id AND sender, in the core's request
+    table. Up to `WithWindow` (16) requests are in flight at once; one more
+    fails at once with ERR:BUSY (`ErrWindowFull`), never queued. Each frame of
+    an answer must arrive within `WithRequestTimeout` (60 s) or the context's
+    deadline, whichever is nearer.
+  ▪ **Streamed answers** (MORE...END) are assembled by `Request` into one
+    `Message`: Verb OK, Args of every part in order, `Parts` the count. A
+    stream that breaks a rule is a `*StreamError` (`ErrStream`), never a short
+    answer; everything further under that id is dropped, as is the whole of
+    an answer to a request given up on. `RequestStream` returns the parts as
+    they arrive (`Next`, then io.EOF).
+  ▪ A handler answers a large result with `req.ReplyStream(noun, args...)`:
+    one OK if it fits, else a stream planned whole first (nothing is sent if it
+    cannot be: `ErrTooBig`, answer ERR:MEM). A `Node` action's results do
+    this on their own. Frames to a node that declared a smaller limit in
+    REG:NODE are held to it (`SetPeerMaxFrame`).
+  ▪ A service that reads its requests from `Inbox()` (to keep their order)
+    answers the same way: `c.ReplyStream(msg, noun, args...)` is
+    `req.ReplyStream` for a message taken from the inbox, `c.Reply(msg, verb,
+    noun, args...)` is `req.Reply`, and `c.RequestOf(msg)` gives the `*Request`
+    itself. All take the one planner and the asker's declared limit.
+  ▪ **Handlers keep order.** A sender's frames are handled one at a time, in
+    the order they arrived; different senders run at once (at most 64). A
+    sender may have 32 waiting behind the running one; past that, and past 64
+    senders, a request is answered ERR:BUSY at once. A handler may `Request`
+    freely (answers are matched on the read loop) - but two nodes whose
+    handlers each `Request` the other wait out their timeouts. `Inbox()` is in
+    order too.
   ▪ A panel qualifies itself with the person signed in: `c.SetActor("mzh")`
     sends as `MONOVIEW.mzh`.
   ▪ Replies nobody is waiting for still reach `Handle` and the inbox.
@@ -123,8 +175,7 @@
   Types - `Bool Int Str Enum Time Dur Blob None` - validate and canonicalise:
   "on" is stored as "ON", "007" as "7". Panels render controls from them.
 
-  A Node handles v2 only. Every v1 message, and every noun it does not own,
-  falls through to the client's `"*"` handler - so a service can adopt the
+  Every noun a Node does not own falls through to the client's `"*"` handler - so a service can adopt the
   object model one noun at a time with its old handlers intact.
 
   ───────────────────────────────────────────────────────────────
@@ -154,16 +205,20 @@
   `stream.Dial`. Tokens are single use and expire; anything else is refused.
 
   ───────────────────────────────────────────────────────────────
-  ▓ MIGRATING A NODE
-  ▪ Clients default to **v1**. Switch a node with `WithDialect(V2)` once
-    everything it talks to parses v2 - and before it joins the enforcing
-    hub, which carries nothing else. Every node the server runs is switched.
-  ▪ In v1, `Send` joins fields exactly as monolink v0.1 did, colons and all.
-    **Code relies on this:** monoview sends an alarm's date and time as one
-    `"date:time"` argument that v1 splits into two. In v2 that argument stays
-    one field, escaped — change the sender before switching its dialect.
-  ▪ The v0.1 API is unchanged: `New`, `Handle`, `Send`, `Request.Reply`,
-    `Message`, `Parse`, `Encode`, `LoadClientTLS`.
+  ▓ MIGRATING A NODE (to 1.0)
+  ▪ The Go API is kept. `WithDialect(V2)` is a no-op; `WithDialect(V1)`,
+    `Message{Version: V1}` and `RequestDialect(V1, ...)` are refused with
+    `ErrV1Removed`. `Encode` (the v1 builder) is gone. A zero `Version` is v2.
+  ▪ `MaxField` (256) is no longer a protocol limit and nothing here applies
+    it; it stays so code that used it as a size of its own compiles. `Str(0)`
+    is as long as the frame carries. `Parse` no longer trims whitespace.
+  ▪ The Go package needs cgo (see ▓ THE C CORE).
+  ▪ `monolink/marshal`, `monolink/reservoir` and `monolink/stream` are
+    modules of their own: `go get` them next to monolink. For local work,
+    `monolith/monolink.work` lists them all.
+  ▪ A reply to nothing this client asked still reaches the inbox and handlers
+    (a relay owns it); one that names a request sent to another node is
+    dropped, and the answer to a request given up on, whole, is dropped.
 
   ───────────────────────────────────────────────────────────────
   ▓ FINAL WORDS

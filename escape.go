@@ -1,86 +1,72 @@
 package monolink
 
-import (
-	"errors"
-	"strings"
-)
+/*
+#include "bridge.h"
+*/
+import "C"
 
 // Fields escape % and :; record parts escape % and | before field escaping.
+// Both layers are the core's (SPEC section 10).
 
-// ErrEscape reports a "%" that does not begin a known escape.
-var ErrEscape = errors.New("monolink: bad escape")
-
-// Escape encodes s as a v2 field.
+// Escape encodes s as a field.
 func Escape(s string) string {
-	if !strings.ContainsAny(s, "%:") {
-		return s
+	need := C.ml_escape_len(sptr(s), C.size_t(len(s)))
+	out := make([]byte, uint64(need)+1)
+	var n C.size_t
+	if st := C.ml_escape(bptr(out), C.size_t(len(out)), sptr(s), C.size_t(len(s)), &n); st != C.ML_OK {
+		return "" // unreachable: the buffer is sized by the core
 	}
-	var b strings.Builder
-	b.Grow(len(s) + 8)
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '%':
-			b.WriteString("%25")
-		case ':':
-			b.WriteString("%3A")
-		default:
-			b.WriteByte(s[i])
-		}
-	}
-	return b.String()
+	return string(out[:n])
 }
 
-// Unescape accepts only %25 and %3A (case-insensitive hex).
+// Unescape decodes a field. Only %25 and %3A are known, in either case of hex;
+// anything else after a "%" is ErrEscape.
 func Unescape(s string) (string, error) {
-	return unescape(s, map[string]byte{"25": '%', "3A": ':'})
+	out := make([]byte, len(s)+1)
+	var n C.size_t
+	if st := C.ml_unescape(bptr(out), C.size_t(len(out)), sptr(s), C.size_t(len(s)), &n); st != C.ML_OK {
+		return "", coreErr(ErrEscape, st, "")
+	}
+	return string(out[:n]), nil
 }
 
-// Record escapes and joins parts; apply field escaping when sending.
+// Record escapes and joins parts; apply field escaping when sending (a Message
+// does). An empty list is an empty record.
 func Record(parts ...string) string {
-	enc := make([]string, len(parts))
-	for i, p := range parts {
-		if strings.ContainsAny(p, "%|") {
-			p = strings.NewReplacer("%", "%25", "|", "%7C").Replace(p)
-		}
-		enc[i] = p
+	if len(parts) == 0 {
+		return ""
 	}
-	return strings.Join(enc, "|")
+	total := 0
+	for _, p := range parts {
+		total += len(p)
+	}
+	pack := make([]byte, 0, total)
+	lens := make([]C.uint32_t, len(parts))
+	for i, p := range parts {
+		pack = append(pack, p...)
+		lens[i] = C.uint32_t(len(p))
+	}
+	out := make([]byte, 3*total+len(parts)+1) // every byte escapes to three at worst
+	var n C.size_t
+	if st := C.mlgo_record_join(bptr(out), C.size_t(len(out)), bptr(pack), &lens[0], C.uint32_t(len(parts)), &n); st != C.ML_OK {
+		return "" // unreachable: the buffer is sized for the worst case
+	}
+	return string(out[:n])
 }
 
 // SplitRecord is the inverse of Record. It takes a decoded argument.
 func SplitRecord(arg string) ([]string, error) {
-	raw := strings.Split(arg, "|")
-	out := make([]string, len(raw))
-	for i, r := range raw {
-		p, err := unescape(r, map[string]byte{"25": '%', "7C": '|'})
-		if err != nil {
-			return nil, err
-		}
-		out[i] = p
+	spans := make([]C.ml_span, len(arg)+1) // at most one part per byte, and one more
+	out := make([]byte, len(arg)+1)
+	var n C.size_t
+	if st := C.mlgo_record_split(sptr(arg), C.size_t(len(arg)), bptr(out), C.size_t(len(out)),
+		&spans[0], C.size_t(len(spans)), &n); st != C.ML_OK {
+		return nil, coreErr(ErrEscape, st, "")
 	}
-	return out, nil
-}
-
-func unescape(s string, known map[string]byte) (string, error) {
-	if !strings.Contains(s, "%") {
-		return s, nil
+	text := string(out)
+	parts := make([]string, n)
+	for i := range parts {
+		parts[i] = text[spans[i].off : spans[i].off+spans[i].len]
 	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] != '%' {
-			b.WriteByte(s[i])
-			continue
-		}
-		if i+2 >= len(s) { // "%" needs two more bytes
-			return "", ErrEscape
-		}
-		c, ok := known[strings.ToUpper(s[i+1:i+3])]
-		if !ok {
-			return "", ErrEscape
-		}
-		b.WriteByte(c)
-		i += 2
-	}
-	return b.String(), nil
+	return parts, nil
 }
